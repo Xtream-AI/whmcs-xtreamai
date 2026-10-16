@@ -395,11 +395,11 @@ final class CheckoutValidator
 
     private static function passwordError(string $password): ?string
     {
-        if (preg_match('/^[^\s%&?#\/\\\\+]{8,32}$/', $password) === 1) {
+        if (preg_match('/^[^\s%&?#\/\\\\+"<>]{8,32}$/', $password) === 1) {
             return null;
         }
 
-        return 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \ +';
+        return 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \ + " < >';
     }
 
     private static function scope(object $product): string

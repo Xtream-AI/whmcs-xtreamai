@@ -45,7 +45,8 @@ the lifecycle:
 - Per-product **Customer password** option (Line and Sub-Reseller
   products, module 1.10.0 and later): the password can come from a WHMCS
   custom field the customer fills in at checkout, 8 to 32 characters with
-  no spaces and none of `% & ? # / \ +`. The module empties that field on
+  no spaces and none of `% & ? # / \ + " < >` (`" < >` refused from module
+  1.14.1). The module empties that field on
   the service once the account exists, so the password lives only in the
   service's Password field, like a generated one.
 - Admin **Link existing line** button on a Line service: for lines that
@@ -508,10 +509,10 @@ is the recommended WHMCS type so the value is treated as a secret, with
 **Required** only if every order has to carry a password.
 
 The module accepts 8 to 32 characters with no spaces and none of
-`% & ? # / \ +`. Every other character is fine, including
+`% & ? # / \ + " < >`. Every other character is fine, including
 `@ $ = : ; ! * ( ) ' ~ , . - _`. A value that does not fit stops the
 cart with `The password is not valid: use 8 to 32 characters without
-spaces and without % & ? # / \ +`, and the same message stops the create
+spaces and without % & ? # / \ + " < >`, and the same message stops the create
 step and leaves the WHMCS order pending. With the option off, or with an
 empty custom field, passwords are generated from General Settings exactly
 as before. The module never displays the password and never writes it to

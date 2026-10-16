@@ -204,7 +204,7 @@ function xtreamai_ConfigOptions()
                 'on' => 'Customer types it in the "Panel password" custom field',
             ],
             'Default' => 'off',
-            'Description' => 'Line and Sub-Reseller products. With "Customer types it", add a custom field to this product named "Panel password" (type Password, Show on Order Form). The customer chooses the password at checkout: 8 to 32 characters, no spaces and none of % & ? # / \\ +. After the account is created the module clears that field on the WHMCS service, and the password is kept on the service as usual. With the field empty, or with this option off, passwords are generated as today.',
+            'Description' => 'Line and Sub-Reseller products. With "Customer types it", add a custom field to this product named "Panel password" (type Password, Show on Order Form). The customer chooses the password at checkout: 8 to 32 characters, no spaces and none of % & ? # / \\ + " < >. After the account is created the module clears that field on the WHMCS service, and the password is kept on the service as usual. With the field empty, or with this option off, passwords are generated as today.',
         ],
     ];
 }
@@ -861,11 +861,11 @@ function xtreamai_customerPasswordField(array $params): string
 
 function xtreamai_validateCustomerPassword(string $password): ?string
 {
-    if (preg_match('/^[^\s%&?#\/\\\\+]{8,32}$/', $password) === 1) {
+    if (preg_match('/^[^\s%&?#\/\\\\+"<>]{8,32}$/', $password) === 1) {
         return null;
     }
 
-    return 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ +';
+    return 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ + " < >';
 }
 
 function xtreamai_clearCustomFieldValue(array $params, array $fieldKeys): void

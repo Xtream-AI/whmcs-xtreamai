@@ -3441,7 +3441,7 @@ namespace {
     );
     same(
         'the customer password switch explains the feature',
-        'Line and Sub-Reseller products. With "Customer types it", add a custom field to this product named "Panel password" (type Password, Show on Order Form). The customer chooses the password at checkout: 8 to 32 characters, no spaces and none of % & ? # / \\ +. After the account is created the module clears that field on the WHMCS service, and the password is kept on the service as usual. With the field empty, or with this option off, passwords are generated as today.',
+        'Line and Sub-Reseller products. With "Customer types it", add a custom field to this product named "Panel password" (type Password, Show on Order Form). The customer chooses the password at checkout: 8 to 32 characters, no spaces and none of % & ? # / \\ + " < >. After the account is created the module clears that field on the WHMCS service, and the password is kept on the service as usual. With the field empty, or with this option off, passwords are generated as today.',
         $options['customer_password']['Description']
     );
 
@@ -3872,7 +3872,7 @@ namespace {
     same('a lone line password field never reaches the panel', 0, count(\WhmcsXtreamAI\PanelApi::$calls));
     same(
         'a lone invalid password field on a line product answers the password message only',
-        array('The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ +'),
+        array('The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ + " < >'),
         $checkout::validateProduct(5106, array(9106 => 'bad pass'), 44)
     );
     same('a lone invalid password field never reaches the panel', 0, count(\WhmcsXtreamAI\PanelApi::$calls));
@@ -3950,7 +3950,7 @@ namespace {
 
     section('Q. Customer password');
 
-    $passwordMessage = 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ +';
+    $passwordMessage = 'The password is not valid: use 8 to 32 characters without spaces and without % & ? # / \\ + " < >';
 
     same('a valid customer password passes', null, xtreamai_validateCustomerPassword('Abcdef12'));
     same(
@@ -3971,7 +3971,7 @@ namespace {
     same('a tab is refused', $passwordMessage, xtreamai_validateCustomerPassword("Abcdef1\t2"));
     same('a newline is refused', $passwordMessage, xtreamai_validateCustomerPassword("Abcdef1\n2"));
 
-    $blockedCharacters = array('%', '&', '?', '#', '/', '\\', '+');
+    $blockedCharacters = array('%', '&', '?', '#', '/', '\\', '+', '"', '<', '>');
     foreach ($blockedCharacters as $blockedCharacter) {
         same(
             'a password with ' . $blockedCharacter . ' is refused',
@@ -3992,6 +3992,15 @@ namespace {
         xtreamai_validateCustomerPassword('Abcdef12'),
         $passwordRule->invoke(null, 'Abcdef12')
     );
+    foreach (array('"', '<', '>') as $htmlCharacter) {
+        same(
+            'the addon refuses a password with ' . $htmlCharacter . ' at checkout',
+            $passwordMessage,
+            $passwordRule->invoke(null, 'Abcdef1' . $htmlCharacter)
+        );
+    }
+    same('the addon accepts an apostrophe at checkout', null, $passwordRule->invoke(null, "Abc'def12"));
+    same('the server module accepts an apostrophe', null, xtreamai_validateCustomerPassword("Abc'def12"));
 
     same('the password helper reads the product switch', true, xtreamai_customerPasswordEnabled(array('configoption12' => 'on')));
     same('the password helper is case insensitive', true, xtreamai_customerPasswordEnabled(array('configoption12' => ' ON ')));
