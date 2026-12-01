@@ -88,11 +88,29 @@ account on the panel:
   the **Customer username** and **Customer password** options are on,
   with the panel checked for a duplicate username on an admin key
   (module 1.10.0 and later).
-- Suspend, Unsuspend and Terminate require a manual action on the panel
-  today because the panel API does not expose a reseller status field.
-  The module surfaces a clear error and preserves the WHMCS to panel
-  link when those actions are triggered, so an operator can complete
-  them in the panel and no state is lost.
+- Per-product **Panel access** option (module 1.15.0 and later, admin
+  key): with `Managed`, each payment of the service gives the account
+  access to the panel for the paid period, Suspend and Terminate close
+  that access, and Unsuspend gives back only time that was already paid.
+  The account keeps its credits, lines and sub-resellers the whole time;
+  it just cannot operate in the panel while its access is closed. See
+  "Managing a Sub-Reseller's panel access" below.
+- With **Panel access** at `Not managed` (the default), Suspend,
+  Unsuspend and Terminate behave as in earlier releases: they require a
+  manual action on the panel, the module surfaces a clear error and
+  preserves the WHMCS to panel link so an operator can complete them in
+  the panel and no state is lost.
+- Admin **Link existing reseller** button on a Sub-Reseller service
+  (module 1.15.0 and later): adopts a reseller account that already
+  exists on the panel instead of creating a new one. The client area
+  shows no password for that account until **Change Password** sets a
+  new one.
+- The client-area card shows the Password row only when the service has
+  a password stored (module 1.15.0 and later); every service the module
+  created has one.
+- Create on a Sub-Reseller service that is already linked to an account
+  no longer creates a second account (module 1.15.0 and later): it
+  answers with a clear message and changes nothing.
 - ChangePassword resets the sub-reseller password.
 
 **Addon module.** Admin UI to run the whole thing:
@@ -211,6 +229,9 @@ which parts of the module light up:
 | Catalog (packages, bouquets, streams, VOD), `me` | Yes | Yes |
 | Create sub-reseller | Yes | Yes |
 | Sub-Reseller product lifecycle (reset password/credits) | No (403) | Yes |
+| Sub-Reseller Suspend / Unsuspend / Terminate with **Panel access** `Managed` (module 1.15.0) | No (clear error, nothing is sent) | Yes |
+| Sub-Reseller Suspend / Unsuspend / Terminate with **Panel access** `Not managed` | No | Manual action on the panel (clear error, link kept) |
+| Link existing reseller (service tab button, module 1.15.0) | No (clear error, nothing is sent) | Yes |
 | Addon "Sub-Resellers" view and dashboard reseller counters | Own sub-resellers only, with `subresellers:read` (module 1.12.0, panel updated 2026-09-25 or later) | Yes, whole panel |
 | Credits from the Sub-Resellers view | Transfer from the reseller's own balance, with `subresellers:credits` (module 1.13.0) | Adjustment (adds or removes credits) |
 
@@ -244,6 +265,11 @@ require an admin key.
 - MySQL or MariaDB, as used by WHMCS.
 - Xtream AI Panel 2.1.2 or newer (`PANEL_API_ENABLED=true` in the
   panel configuration). The Public API is required.
+- **Panel access** `Managed` on Sub-Reseller products (module 1.15.0)
+  needs a panel that offers reseller access management through its API.
+  On a panel without it the module answers `This panel does not support
+  managing reseller access yet. Update the panel, or set Panel access to
+  Not managed on this product.` and changes nothing.
 - Changing the panel package of a live line additionally requires a
   panel updated on or after **2026-09-14**. An earlier panel accepts
   the request, applies only bouquets, notes and `max_connections`, and
@@ -346,11 +372,14 @@ admin reloads the page (there is no automatic reload).
    the panel member group new Sub-Reseller accounts will belong to,
    read from the **Member Groups** page of the panel: without it the
    order fails with a clear message and nothing is created),
-   Suspend action (see "Suspending without touching the panel" below)
-   and Top-up scope (Credit top-up products only: whether the
+   Suspend action (see "Suspending without touching the panel" below),
+   Top-up scope (Credit top-up products only: whether the
    `Reseller username` field accepts any reseller on the panel, the
    default, or only usernames matching the client's linked Sub-Reseller
-   accounts on that panel).
+   accounts on that panel), and Panel access and Panel access days
+   (Sub-Reseller products only, module 1.15.0: whether WHMCS manages the
+   account's access to the panel, see "Managing a Sub-Reseller's panel
+   access" below).
 5. Save the product.
 
 The **Max Connections** field caps the number of concurrent connections
@@ -412,7 +441,8 @@ option decides what a WHMCS suspension does to a line product:
 
 The option applies to **Line** products only and it is read per service,
 so you can configure it product by product. Sub-Reseller products ignore
-it and keep trying to change the reseller status on the panel. WHMCS's
+it: they follow their own **Panel access** option (see "Managing a
+Sub-Reseller's panel access"). WHMCS's
 service status is updated in both cases, so invoices, automation and the
 client area behave as usual.
 
@@ -587,6 +617,14 @@ answer. If the line was `Disabled` or `Blocked by panel` before the
 renewal, the renewal goes ahead (the panel enables the line again) and
 the fact is written to **Last module action** and to the module log.
 
+When the service belongs to a Sub-Reseller product with **Panel access**
+set to `Managed`, the tab adds a **Panel access** row read live from the
+panel: `Never expires`, `Until YYYY-MM-DD HH:MM UTC` or `Expired since
+YYYY-MM-DD HH:MM UTC`, or `-` when the panel cannot be read. Sub-Reseller
+services show the **Link existing reseller** button and, with `Managed`
+access counted to the next due date, **Set panel access to next due
+date** (see below).
+
 ### Linking a line that already exists
 
 For customers who already had a line on the panel before WHMCS, a **Line**
@@ -624,6 +662,143 @@ The button answers with a clear message when it cannot do its job:
 For many services at once, keep using **Bulk tools → Index panel lines**
 followed by **Link existing services**.
 
+## Managing a Sub-Reseller's panel access
+
+Module 1.15.0 adds two options at the end of the Module Settings of a
+**Sub-Reseller** product. They only appear when Account Type is
+Sub-Reseller.
+
+- **Panel access**
+  - `Not managed by WHMCS (default)`: WHMCS never changes the panel
+    access of the account. Every product saved with an earlier release
+    reads this value and behaves as before.
+  - `Managed: panel access follows the payments of this service`: each
+    payment gives the account access to the panel for the paid period.
+    When the service is suspended or terminated the account can no
+    longer operate in the panel, but it keeps its credits, lines and
+    sub-resellers, and everything works again as soon as the access is
+    moved forward. If the panel is set to ban the lines of resellers
+    whose subscription expired (panel Settings, Resellers), those lines
+    are paused too while the access is closed and come back with it.
+    Requires an **Admin** key on the panel entry.
+- **Panel access days**, default `0`.
+  - `0`: access lasts until the **Next Due Date** of the service, until
+    23:59:59 UTC of that day. Recommended for recurring billing cycles.
+    On a one-time or free cycle, which keeps no next due date, the access
+    never expires.
+  - Any other number (1 to 3650): each payment adds that many days of
+    access, counted from the current access end, or from now when the
+    access already ended or never expires. Each request carries an
+    idempotency key built from the service, the access end read just
+    before and the number of days, so when the module repeats a request
+    after a network error the panel does not add the days twice.
+
+With `Managed`, the module does this on each WHMCS action:
+
+| WHMCS action | Panel |
+|---|---|
+| Create (new account) | Creates the account as usual, then gives access for the paid period. |
+| Create on a service linked with **Link existing reseller** | Creates no account: adds the product's Credits to the linked account when they are above 0, gives access for the paid period and marks the service active. |
+| Renew | Adds the product's Credits as usual, then gives access for the paid period. |
+| Suspend | Closes the access at once. |
+| Unsuspend | Gives back only time that was already paid: with `0` days, the next due date when it is still ahead (or never, on a cycle without one); with a number of days, the last access end the module gave when it is still ahead. When nothing paid is left, the panel is not changed, the service is unsuspended anyway and **Last module action** says `Unsuspended: no paid period left, panel access not changed; it returns with the next payment`. |
+| Terminate | Closes the access at once and unlinks the service. The panel account is never deleted. |
+
+WHMCS runs Unsuspend and Renew when an overdue invoice is paid, and the
+order between them can change. With the rule above both orders end with
+the same access and the paid period is never added twice.
+
+Each change is written to **Last module action**, for example
+`Panel access until 2027-01-31 23:59 UTC`, `Panel access: never expires`
+or `Suspended: panel access closed; credits, lines and sub-resellers kept`.
+If giving access fails right after a new account was created, Create
+returns the panel error and keeps the link; pressing Create again only
+gives the access, without creating another account or adding credits
+again.
+
+With a **Reseller** key every one of these actions stops with
+`Managing reseller panel access requires an admin panel key on this panel
+entry.` and nothing is sent to the panel.
+
+**Set panel access to next due date.** With `Managed` and `0` days the
+service page also offers this button. It writes the next due date of the
+service (23:59:59 UTC) as the access end, also when that shortens the
+current access. Use it after you change the next due date by hand.
+
+**With `Managed`, WHMCS owns the access date.** A date you change by hand
+in the panel is overwritten by the next payment (with `0` days it is set
+to the next due date; with a number of days they are counted from the
+current access end) and by Suspend. To give more access by hand, for
+example for a payment received outside WHMCS, do it from WHMCS instead:
+
+- record the payment in WHMCS (mark the invoice as paid, or add the
+  payment to it): the module gives the access when WHMCS renews the
+  service;
+- with `0` days, move the service's **Next Due Date** and press **Set
+  panel access to next due date**;
+- with a number of days, press the **Renew** module command on the
+  service.
+
+**First access period with `0` days.** Set the product's automatic setup
+to run when the first payment is received, so the first access period
+is counted from a paid next due date. If the account is created before
+the payment, the access only reaches the next due date the service has
+at that moment; **Set panel access to next due date**, or the next
+Renew, corrects it.
+
+### Linking a reseller that already exists
+
+For a reseller who already has an account on the panel, a
+**Sub-Reseller** service can adopt that account instead of creating a new
+one. The button is **Link existing reseller**, in the Module Commands row
+of the service page, and it needs an **Admin** key on the panel entry.
+Customers cannot link an account from the order form: only an admin
+does it.
+
+1. Create the service in WHMCS (or accept the pending order) **without
+   running the module's Create**. When you accept an order, uncheck
+   **Run Module Create**.
+2. Type the reseller's username on the panel in the service's
+   **Username** field and press **Save Changes**.
+3. Press **Link existing reseller**. The service is linked and waits as
+   `Linked`; nothing is changed on the panel. The module cannot read the
+   account's current password, so it empties the password WHMCS stored
+   on the service (WHMCS made it up; it is not the panel password).
+4. Activate it: press **Create** (or let WHMCS run it when the first
+   invoice is paid). Create adds the product's Credits when they are
+   above 0, gives access for the paid period when **Panel access** is
+   `Managed`, and marks the service active. A Renew activates it too.
+
+**Password of a linked reseller.** After linking, the client area shows
+the username and no password: the reseller keeps logging in to the panel
+with the password they already had. If they need a password in WHMCS,
+use **Change Password** on the service. It sets a **new** panel password
+for that account (the old one stops working) and stores it on the
+service, and the client area shows it from then on.
+
+The button answers with a clear message when it cannot do its job:
+
+- `This service is already linked to reseller "<username>" (id <id>).`
+- `Type the panel username in the Username field of this service, save,
+  then press Link existing reseller.`
+- `No reseller with username "X" was found on this panel.`
+- `The username "X" belongs to a panel administrator and cannot be linked
+  as a Sub-Reseller.`
+- `The reseller "X" is already linked to WHMCS service #<id>. Terminate
+  that service first, or link another account.` Each panel account can
+  be linked to one Sub-Reseller service at a time.
+- `Linking an existing reseller requires an admin panel key on this panel
+  entry.`
+- `Link existing reseller is only available for Sub-Reseller products.`
+
+**Create on a service that is already linked.** Until module 1.14.1,
+pressing Create on a Sub-Reseller service that was already linked
+created a second account on the panel and moved the link to it. From
+module 1.15.0 it answers `This service is already linked to reseller
+"<username>" (id <id>). Use Renew to add a period, or Terminate it first
+to provision a new account.` and changes nothing, whatever the Panel
+access option says.
+
 ## Provisioning modes
 
 Set the mode per product with the **Account Type** config option:
@@ -646,11 +821,15 @@ Set the mode per product with the **Account Type** config option:
   password** options can take the credentials from the `Reseller
   username` and `Panel password` custom fields instead, with the panel
   checked for a duplicate username when the panel entry uses an admin
-  key. Suspend, Unsuspend and Terminate require a manual action on
-  the panel today because the panel API does not expose a reseller
-  status field; the module surfaces a clear error for those actions and
+  key. With **Panel access** `Managed` (module 1.15.0, admin key),
+  Suspend and Terminate close the account's access to the panel,
+  Unsuspend gives back the paid time and each payment gives access for
+  the paid period (see "Managing a Sub-Reseller's panel access"). With
+  `Not managed`, Suspend, Unsuspend and Terminate require a manual action
+  on the panel; the module surfaces a clear error for those actions and
   preserves the WHMCS to panel link so the operator can complete them
-  in the panel without losing state.
+  in the panel without losing state. An account that already exists on
+  the panel is adopted with **Link existing reseller**.
   - With an **Admin** key the product must carry the **Sub-Reseller
     Member Group ID** of the panel's **Member Groups** page. Without it
     Create stops with `Set the Sub-Reseller Member Group ID in this
@@ -798,6 +977,8 @@ tests/
   run.php                     server module tests, no WHMCS required
   updater.php                 in-app updater tests, no network required
   bulk-expiry.php             bulk expiry tests, no WHMCS required
+  subresellers-view.php       Sub-Resellers view tests, no WHMCS required
+  panel-access.php            reseller panel access API calls, no network
 ```
 
 Run the tests with any PHP 7.2+ binary, from the repository root:
@@ -806,12 +987,16 @@ Run the tests with any PHP 7.2+ binary, from the repository root:
 php tests/run.php
 php tests/updater.php
 php tests/bulk-expiry.php
+php tests/subresellers-view.php
+php tests/panel-access.php
 ```
 
 Each runner declares the few WHMCS helpers it uses (`Capsule`,
 `logModuleCall`, `encrypt`, `localAPI`) and its own `PanelApi`,
 `ServiceStore`, `Settings` and `PanelStore` doubles, so no WHMCS
-installation, database or panel is needed. They exit with a non-zero
+installation, database or panel is needed. `panel-access.php` runs the
+real `PanelApi` and `PanelHttpClient` against a fake cURL layer that
+answers in memory. They exit with a non-zero
 status when a check fails.
 
 User documentation (non-technical):

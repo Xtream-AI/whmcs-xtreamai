@@ -57,6 +57,7 @@
                         <button type="button" class="btn btn-default btn-sm xtai-copy-btn" data-copy-target="xtai-line-username" data-label="Copy">Copy</button>
                     </dd>
                 </div>
+                {if $password != ''}
                 <div class="xtai-client-row">
                     <dt>Password</dt>
                     <dd>
@@ -65,6 +66,7 @@
                         <button type="button" class="btn btn-default btn-sm xtai-copy-btn" data-copy-target="xtai-line-password" data-label="Copy">Copy</button>
                     </dd>
                 </div>
+                {/if}
                 {if $account_type == 'reseller'}
                 <div class="xtai-client-row">
                     <dt>Credits</dt>

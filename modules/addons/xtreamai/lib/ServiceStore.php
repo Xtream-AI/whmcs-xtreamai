@@ -56,6 +56,26 @@ final class ServiceStore
 
     
 
+    public static function resellerServiceForAccount(int $panelId, string $panelAccountId, int $exceptServiceId): ?int
+    {
+        $row = Capsule::table(self::TABLE . ' as s')
+            ->join('tblhosting as h', 'h.id', '=', 's.service_id')
+            ->join('tblproducts as p', 'p.id', '=', 'h.packageid')
+            ->where('p.servertype', 'xtreamai')
+            ->where('s.panel_id', $panelId)
+            ->where('s.panel_account_id', $panelAccountId)
+            ->where('s.service_id', '<>', $exceptServiceId)
+            ->whereIn('h.domainstatus', ['Pending', 'Active', 'Suspended'])
+            ->whereRaw("LOWER(TRIM(p.configoption5)) = 'reseller'")
+            ->orderBy('s.service_id', 'asc')
+            ->select(['s.service_id'])
+            ->first();
+
+        return $row ? (int) $row->service_id : null;
+    }
+
+    
+
     public static function link(
         int $serviceId,
         int $panelId,

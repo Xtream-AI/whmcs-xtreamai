@@ -634,6 +634,121 @@ final class PanelApi
 
     
 
+    public static function resellerBillingExpiry(int $panelId, string $resellerId): ?int
+    {
+        self::requireAccessKey($panelId);
+
+        return self::withClient($panelId, static function (PanelHttpClient $client) use ($resellerId): ?int {
+            $billing = $client->request('GET', '/panel-api/v1/resellers/' . (int) $resellerId . '/billing');
+
+            return self::billingExpiryFromSnapshot($billing);
+        });
+    }
+
+    
+
+    public static function setResellerBillingExpiry(
+        int $panelId,
+        string $resellerId,
+        ?int $expiresAt,
+        string $reason,
+        ?string $idempotencyKey = null
+    ): ?int {
+        self::requireAccessKey($panelId);
+
+        if ($expiresAt !== null && $expiresAt < 1) {
+            throw new \RuntimeException('The reseller access expiry must be a positive timestamp or never.');
+        }
+
+        return self::writeBillingExpiry(
+            $panelId,
+            $resellerId,
+            ['billing_expires' => $expiresAt, 'reason' => self::accessReason($reason)],
+            $idempotencyKey
+        );
+    }
+
+    
+
+    public static function extendResellerBillingExpiry(
+        int $panelId,
+        string $resellerId,
+        int $days,
+        string $reason,
+        ?string $idempotencyKey = null
+    ): ?int {
+        self::requireAccessKey($panelId);
+
+        if ($days < 1 || $days > 3650) {
+            throw new \RuntimeException('The days of reseller access must be between 1 and 3650.');
+        }
+
+        return self::writeBillingExpiry(
+            $panelId,
+            $resellerId,
+            ['extend_days' => $days, 'reason' => self::accessReason($reason)],
+            $idempotencyKey
+        );
+    }
+
+    
+
+    private static function writeBillingExpiry(int $panelId, string $resellerId, array $body, ?string $idempotencyKey): ?int
+    {
+        return self::withClient($panelId, static function (PanelHttpClient $client) use ($resellerId, $body, $idempotencyKey): ?int {
+            try {
+                $billing = $client->request(
+                    'POST',
+                    '/panel-api/v1/resellers/' . (int) $resellerId . '/billing/expiry',
+                    null,
+                    $body,
+                    $idempotencyKey
+                );
+            } catch (PanelApiRequestException $e) {
+                if ($e->getHttpStatus() === 404 && trim($e->getMessage()) === 'Unknown endpoint.') {
+                    throw new \RuntimeException('This panel does not support managing reseller access yet. Update the panel, or set Panel access to Not managed on this product.');
+                }
+                throw $e;
+            }
+
+            return self::billingExpiryFromSnapshot($billing);
+        });
+    }
+
+    
+
+    private static function requireAccessKey(int $panelId): void
+    {
+        if (self::keyType($panelId) !== 'admin') {
+            throw new \RuntimeException('Managing reseller panel access requires an admin panel key on this panel entry.');
+        }
+    }
+
+    
+
+    private static function accessReason(string $reason): string
+    {
+        $clean = trim($reason);
+
+        return strlen($clean) > 100 ? substr($clean, 0, 100) : $clean;
+    }
+
+    
+
+    private static function billingExpiryFromSnapshot(array $billing): ?int
+    {
+        if (!array_key_exists('billing_expires', $billing)) {
+            throw new \RuntimeException('The panel did not return the reseller access expiry.');
+        }
+        if ($billing['billing_expires'] === null || $billing['billing_expires'] === '') {
+            return null;
+        }
+
+        return (int) $billing['billing_expires'];
+    }
+
+    
+
     public static function lineConnections(int $panelId, string $lineId, bool $quick = false): array
     {
         return self::withClient($panelId, static function (PanelHttpClient $client) use ($lineId): array {

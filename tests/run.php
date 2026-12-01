@@ -98,6 +98,9 @@ namespace WhmcsXtreamAI {
         public static $linesError = '';
         public static $createLineResult = array('id' => '900001', 'username' => '', 'expires_at' => '2027-01-01 00:00:00');
         public static $createResellerResult = array('id' => '770001', 'username' => '');
+        public static $billingExpires = null;
+        public static $billingReadError = '';
+        public static $billingWriteError = '';
 
         private static function record($name, array $args)
         {
@@ -172,6 +175,49 @@ namespace WhmcsXtreamAI {
             return self::$adjustResult;
         }
 
+        private static function requireAccessKey()
+        {
+            if (self::$keyTypeValue !== 'admin') {
+                throw new \RuntimeException('Managing reseller panel access requires an admin panel key on this panel entry.');
+            }
+        }
+
+        public static function resellerBillingExpiry($panelId, $resellerId)
+        {
+            self::record('resellerBillingExpiry', func_get_args());
+            self::requireAccessKey();
+            if (self::$billingReadError !== '') {
+                throw new \RuntimeException(self::$billingReadError);
+            }
+
+            return self::$billingExpires;
+        }
+
+        public static function setResellerBillingExpiry($panelId, $resellerId, $expiresAt, $reason, $idempotencyKey = null)
+        {
+            self::record('setResellerBillingExpiry', func_get_args());
+            self::requireAccessKey();
+            if (self::$billingWriteError !== '') {
+                throw new \RuntimeException(self::$billingWriteError);
+            }
+            self::$billingExpires = $expiresAt === null ? null : (int) $expiresAt;
+
+            return self::$billingExpires;
+        }
+
+        public static function extendResellerBillingExpiry($panelId, $resellerId, $days, $reason, $idempotencyKey = null)
+        {
+            self::record('extendResellerBillingExpiry', func_get_args());
+            self::requireAccessKey();
+            if (self::$billingWriteError !== '') {
+                throw new \RuntimeException(self::$billingWriteError);
+            }
+            $current = self::$billingExpires === null ? 0 : (int) self::$billingExpires;
+            self::$billingExpires = max($current, time()) + ((int) $days * 86400);
+
+            return self::$billingExpires;
+        }
+
         public static function resellerCredits($panelId, $lineId)
         {
             self::record('resellerCredits', func_get_args());
@@ -233,6 +279,16 @@ namespace WhmcsXtreamAI {
             return self::$adminOwnerMemberIdValue;
         }
 
+        public static function resetResellerPassword($panelId, $resellerId, $newPassword)
+        {
+            self::record('resetResellerPassword', func_get_args());
+        }
+
+        public static function resetLinePassword($panelId, $lineId, $newPassword)
+        {
+            self::record('resetLinePassword', func_get_args());
+        }
+
         public static function deleteLine($panelId, $lineId)
         {
             self::record('deleteLine', func_get_args());
@@ -291,6 +347,9 @@ namespace WhmcsXtreamAI {
         public static $links = array();
         public static $maxConnectionsWrites = array();
         public static $maxConnectionsError = '';
+        public static $accountServices = array();
+        public static $accountLookups = array();
+        public static $unlinks = array();
 
         public static function find($serviceId)
         {
@@ -386,12 +445,28 @@ namespace WhmcsXtreamAI {
             return self::$clientResellers;
         }
 
+        public static function resellerServiceForAccount($panelId, $panelAccountId, $exceptServiceId)
+        {
+            self::$accountLookups[] = array(
+                'panel_id' => $panelId,
+                'panel_account_id' => (string) $panelAccountId,
+                'except' => $exceptServiceId,
+            );
+            $key = $panelId . ':' . $panelAccountId;
+            if (isset(self::$accountServices[$key]) && (int) self::$accountServices[$key] !== (int) $exceptServiceId) {
+                return (int) self::$accountServices[$key];
+            }
+
+            return null;
+        }
+
         public static function setPackageId($serviceId, $packageId)
         {
         }
 
         public static function unlink($serviceId)
         {
+            self::$unlinks[] = $serviceId;
         }
     }
 
@@ -534,6 +609,12 @@ namespace {
             'expires_at' => '2027-01-01 00:00:00',
         );
         \WhmcsXtreamAI\PanelApi::$createResellerResult = array('id' => '770001', 'username' => '');
+        \WhmcsXtreamAI\PanelApi::$billingExpires = null;
+        \WhmcsXtreamAI\PanelApi::$billingReadError = '';
+        \WhmcsXtreamAI\PanelApi::$billingWriteError = '';
+        \WhmcsXtreamAI\ServiceStore::$accountServices = array();
+        \WhmcsXtreamAI\ServiceStore::$accountLookups = array();
+        \WhmcsXtreamAI\ServiceStore::$unlinks = array();
         \WhmcsXtreamAI\ServiceStore::$statuses = array();
         \WhmcsXtreamAI\ServiceStore::$actions = array();
         \WhmcsXtreamAI\ServiceStore::$checks = array();
@@ -657,7 +738,9 @@ namespace {
             + count(apiCalls('deleteLine'))
             + count(apiCalls('setLineEnabled'))
             + count(apiCalls('setResellerStatus'))
-            + count(apiCalls('adjustResellerCredits'));
+            + count(apiCalls('adjustResellerCredits'))
+            + count(apiCalls('setResellerBillingExpiry'))
+            + count(apiCalls('extendResellerBillingExpiry'));
     }
 
     function baseParams(array $overrides = array())
@@ -957,7 +1040,7 @@ namespace {
 
     $options = xtreamai_ConfigOptions();
     $keys = array_values(array_keys($options));
-    same('the product has twelve config options', 12, count($keys));
+    same('the product has fourteen config options', 14, count($keys));
     same(
         'every existing option keeps its slot',
         array(
@@ -973,6 +1056,8 @@ namespace {
             'topup_scope',
             'customer_username',
             'customer_password',
+            'panel_access',
+            'panel_access_days',
         ),
         $keys
     );
@@ -2005,8 +2090,8 @@ namespace {
     same('the link button is offered first', 'Link existing line', array_keys($buttons)[0]);
     same('the link button maps to link_existing', 'link_existing', $buttons['Link existing line']);
     same(
-        'a sub-reseller product has no link button',
-        array(),
+        'a sub-reseller product only offers the reseller link button',
+        array('Link existing reseller' => 'link_existing_reseller'),
         xtreamai_AdminCustomButtonArray(baseParams(array('configoption5' => 'reseller')))
     );
     same(
@@ -4171,6 +4256,7 @@ namespace {
     same('the reseller password custom field is cleared', '', customFieldValueRow(7001));
     same('the customer password never reaches the reseller log', false, strpos(json_encode($GLOBALS['moduleLog']), 'CustomerPass2'));
 
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
     resetApi();
     $result = xtreamai_CreateAccount(resellerParams(array(
         'configoption11' => 'on',
@@ -4499,6 +4585,7 @@ namespace {
     same('an admin key with a member group creates the account once', 1, count(apiCalls('createReseller')));
     same('the panel key type is read once per creation', 1, count(apiCalls('keyType')));
 
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
     resetApi();
     \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
     $result = xtreamai_CreateAccount(resellerParams(array(
@@ -4885,6 +4972,843 @@ namespace {
         1,
         substr_count($template, '{$max_connections|escape}')
     );
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = hostingRow();
+    resetApi();
+
+    function accessParams(array $overrides = array())
+    {
+        return resellerParams(array_merge(array(
+            'configoption6' => '0',
+            'configoption13' => 'on',
+            'configoption14' => '0',
+        ), $overrides));
+    }
+
+    function accessHosting($nextDue)
+    {
+        \WHMCS\Database\Capsule::$rows['tblhosting'] = array(
+            array('id' => 135, 'username' => '', 'password' => '', 'nextduedate' => $nextDue),
+        );
+    }
+
+    function accessTarget($nextDue)
+    {
+        return (int) strtotime($nextDue . ' 23:59:59 UTC');
+    }
+
+    function linkReseller(array $overrides = array())
+    {
+        \WhmcsXtreamAI\ServiceStore::$rows[135] = array_merge(array(
+            'panel_id' => 1,
+            'panel_account_id' => '55501',
+            'package_id' => 0,
+            'status' => 'Active',
+            'username' => 'reseller_demo',
+            'expires_at' => null,
+        ), $overrides);
+    }
+
+    function firstArgs($name)
+    {
+        $calls = apiCalls($name);
+
+        return $calls ? $calls[0]['args'] : null;
+    }
+
+    function callNames()
+    {
+        $out = array();
+        foreach (\WhmcsXtreamAI\PanelApi::$calls as $call) {
+            if ($call['name'] !== 'keyType') {
+                $out[] = $call['name'];
+            }
+        }
+
+        return $out;
+    }
+
+    function storedRow()
+    {
+        return isset(\WhmcsXtreamAI\ServiceStore::$rows[135]) ? \WhmcsXtreamAI\ServiceStore::$rows[135] : array();
+    }
+
+    function storedField($name)
+    {
+        $row = storedRow();
+
+        return array_key_exists($name, $row) ? $row[$name] : null;
+    }
+
+    function nearNow($value, $offset)
+    {
+        return is_int($value) && abs($value - (time() + $offset)) <= 3;
+    }
+
+    $future = gmdate('Y-m-d', time() + 40 * 86400);
+    $past = gmdate('Y-m-d', time() - 10 * 86400);
+    $adminKeyMessage = 'Managing reseller panel access requires an admin panel key on this panel entry.';
+
+    section('U. Panel access options');
+
+    $options = xtreamai_ConfigOptions();
+    same('the panel access switch defaults to off', 'off', $options['panel_access']['Default']);
+    same('the panel access switch is a dropdown', 'dropdown', $options['panel_access']['Type']);
+    same(
+        'the panel access switch offers the two modes',
+        array(
+            'off' => 'Not managed by WHMCS (default)',
+            'on' => 'Managed: panel access follows the payments of this service',
+        ),
+        $options['panel_access']['Options']
+    );
+    same('the panel access days default to 0', '0', $options['panel_access_days']['Default']);
+    same('the panel access days are a text field', 'text', $options['panel_access_days']['Type']);
+    ok(
+        'the panel access switch explains what is kept',
+        strpos($options['panel_access']['Description'], 'keeps its credits, lines and sub-resellers') !== false
+            && strpos($options['panel_access']['Description'], 'Requires an Admin panel key') !== false
+    );
+    ok(
+        'the panel access days explain both modes',
+        strpos($options['panel_access_days']['Description'], '0 = access lasts until the Next Due Date of the service (recommended for recurring cycles). Any other number = days of access added by each payment') !== false
+    );
+    $visibility = xtreamai_accountTypeVisibility();
+    ok('the account type script reads slot 13', strpos($visibility, "packageconfigoption[13]") !== false);
+    ok('the account type script reads slot 14', strpos($visibility, "packageconfigoption[14]") !== false);
+    ok('slot 13 shows only for Sub-Reseller', strpos($visibility, 'toggleCells($access, isReseller)') !== false);
+    ok('slot 14 shows only for Sub-Reseller', strpos($visibility, 'toggleCells($accessDays, isReseller)') !== false);
+
+    same('the switch reads on', 'on', xtreamai_panelAccessOption(array('configoption13' => 'on')));
+    same('the switch accepts upper case', 'on', xtreamai_panelAccessOption(array('configoption13' => ' ON ')));
+    same('the switch falls back to off', 'off', xtreamai_panelAccessOption(array('configoption13' => 'yes')));
+    same('the switch is off when missing', 'off', xtreamai_panelAccessOption(array()));
+    same('the switch reads the configoptions map', 'on', xtreamai_panelAccessOption(array('configoptions' => array('panel_access' => 'on'))));
+    same('the days read a number', 30, xtreamai_panelAccessDays(array('configoption14' => '30')));
+    same('the days trim spaces', 7, xtreamai_panelAccessDays(array('configoption14' => ' 7 ')));
+    same('the days default to 0', 0, xtreamai_panelAccessDays(array()));
+    same('empty days mean 0', 0, xtreamai_panelAccessDays(array('configoption14' => '')));
+    same('text days mean 0', 0, xtreamai_panelAccessDays(array('configoption14' => 'thirty')));
+    same('negative days clamp to 0', 0, xtreamai_panelAccessDays(array('configoption14' => '-5')));
+    same('large days clamp to 3650', 3650, xtreamai_panelAccessDays(array('configoption14' => '99999')));
+    same('the days read the configoptions map', 15, xtreamai_panelAccessDays(array('configoptions' => array('panel_access_days' => '15'))));
+    same('the days unwrap an array value', 12, xtreamai_panelAccessDays(array('configoption14' => array('12'))));
+    ok('a Sub-Reseller product with the switch on is managed', xtreamai_panelAccessManaged(accessParams()));
+    ok('a Sub-Reseller product with the switch off is not managed', !xtreamai_panelAccessManaged(accessParams(array('configoption13' => 'off'))));
+    ok('a Line product is never managed', !xtreamai_panelAccessManaged(baseParams(array('configoption13' => 'on'))));
+    ok('a Credit top-up product is never managed', !xtreamai_panelAccessManaged(baseParams(array('configoption5' => 'topup', 'configoption13' => 'on'))));
+    same(
+        'a managed date mode product offers the sync button',
+        array('Link existing reseller' => 'link_existing_reseller', 'Set panel access to next due date' => 'sync_panel_access'),
+        xtreamai_AdminCustomButtonArray(accessParams())
+    );
+    same(
+        'a managed days mode product has no sync button',
+        array('Link existing reseller' => 'link_existing_reseller'),
+        xtreamai_AdminCustomButtonArray(accessParams(array('configoption14' => '30')))
+    );
+    same('a Credit top-up product still has no buttons', array(), xtreamai_AdminCustomButtonArray(baseParams(array('configoption5' => 'topup', 'configoption13' => 'on'))));
+    same('a Line product keeps its five buttons', 5, count(xtreamai_AdminCustomButtonArray(baseParams(array('configoption13' => 'on')))));
+
+    section('V. Panel access off keeps the Sub-Reseller lifecycle');
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_SuspendAccount(accessParams(array('configoption13' => 'off')));
+    same('suspend with access off returns success', 'success', $result);
+    same('suspend with access off still changes the reseller status', array(1, '55501', false), firstArgs('setResellerStatus'));
+    same('suspend with access off sends only the status call', array('setResellerStatus'), callNames());
+    same('suspend with access off marks the service suspended', 'Suspended', storedField('status'));
+
+    linkReseller(array('status' => 'Suspended'));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('configoption13' => 'off')));
+    same('unsuspend with access off returns success', 'success', $result);
+    same('unsuspend with access off sends only the status call', array('setResellerStatus'), callNames());
+    same('unsuspend with access off enables the reseller', array(1, '55501', true), firstArgs('setResellerStatus'));
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_TerminateAccount(accessParams(array('configoption13' => 'off')));
+    same('terminate with access off returns success', 'success', $result);
+    same('terminate with access off sends only the status call', array('setResellerStatus'), callNames());
+    same('terminate with access off unlinks the service', array(135), \WhmcsXtreamAI\ServiceStore::$unlinks);
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_Renew(accessParams(array('configoption13' => 'off', 'configoption6' => '10')));
+    same('renew with access off returns success', 'success', $result);
+    same('renew with access off only adds credits', array('adjustResellerCredits'), callNames());
+    same('renew with access off keeps the credit reason', 'WHMCS renewal service #135', firstArgs('adjustResellerCredits')[3]);
+    same('renew with access off records no action', array(), \WhmcsXtreamAI\ServiceStore::$actions);
+
+    linkReseller();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
+    $result = xtreamai_SuspendAccount(accessParams(array('configoption13' => 'off')));
+    same('a reseller key with access off still reaches the status call', 1, count(apiCalls('setResellerStatus')));
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'admin';
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_SuspendAccount(baseParams(array('configoption13' => 'on', 'configoption14' => '0')));
+    same('a Line product with slot 13 on still disables the line', array(1, '55501', false), firstArgs('setLineEnabled'));
+    same('a Line product with slot 13 on never touches the access', 0, count(apiCalls('setResellerBillingExpiry')));
+
+    resetApi();
+    $result = xtreamai_SuspendAccount(baseParams(array('configoption5' => 'topup', 'configoption13' => 'on')));
+    same('a Credit top-up product with slot 13 on still only marks the service', 0, count(\WhmcsXtreamAI\PanelApi::$calls));
+
+    section('W. Panel access on: Create');
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('create with access on returns success', 'success', $result);
+    same('create with access on creates one account', 1, count(apiCalls('createReseller')));
+    same('the credits still travel with the new account', 10.0, firstArgs('createReseller')[4]);
+    same('create with access on never adds credits separately', 0, count(apiCalls('adjustResellerCredits')));
+    same('create in date mode sets the expiry once', 1, count(apiCalls('setResellerBillingExpiry')));
+    same('create in date mode targets the next due date at 23:59:59 UTC', accessTarget($future), firstArgs('setResellerBillingExpiry')[2]);
+    same('create in date mode targets the new account', '770001', firstArgs('setResellerBillingExpiry')[1]);
+    same('create in date mode gives a payment reason', 'WHMCS payment service #135', firstArgs('setResellerBillingExpiry')[3]);
+    same('create in date mode sends the account first', array('createReseller', 'setResellerBillingExpiry'), callNames());
+    same('the service ends active', 'Active', storedField('status'));
+    same('the granted expiry is stored', (string) accessTarget($future), storedField('expires_at'));
+    same(
+        'the last action says until when',
+        'Panel access until ' . $future . ' 23:59 UTC',
+        storedField('last_action')
+    );
+    same('the credentials are stored on the service', 'xtxxxxxxxx', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['username']);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption14' => '30')));
+    same('create in days mode returns success', 'success', $result);
+    same('create in days mode reads the current expiry first', array('createReseller', 'resellerBillingExpiry', 'extendResellerBillingExpiry'), callNames());
+    same('create in days mode extends by the product days', 30, firstArgs('extendResellerBillingExpiry')[2]);
+    same(
+        'create in days mode derives the idempotency key',
+        hash('sha256', 'whmcs-access|135|never|30'),
+        firstArgs('extendResellerBillingExpiry')[4]
+    );
+    same('create in days mode never sets an absolute value', 0, count(apiCalls('setResellerBillingExpiry')));
+    ok('create in days mode stores the extended expiry', nearNow((int) storedField('expires_at'), 30 * 86400), (string) storedField('expires_at'));
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingExpires = 1900000000;
+    $result = xtreamai_CreateAccount(accessParams(array('configoption14' => '30')));
+    same(
+        'the idempotency key follows the expiry before the payment',
+        hash('sha256', 'whmcs-access|135|1900000000|30'),
+        firstArgs('extendResellerBillingExpiry')[4]
+    );
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('billingcycle' => 'One Time')));
+    same('a one time cycle still provisions', 'success', $result);
+    same('a cycle without next due date never expires', null, firstArgs('setResellerBillingExpiry')[2]);
+    same('a never expiring grant is stored as never', 'never', storedField('expires_at'));
+    same('a never expiring grant is recorded', 'Panel access: never expires', storedField('last_action'));
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting('0000-00-00');
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams());
+    same('an empty next due date never expires', null, firstArgs('setResellerBillingExpiry')[2]);
+
+    linkReseller(array('status' => 'Suspended'));
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = array();
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams());
+    same('an unreadable service row stops instead of granting', 'Could not read the next due date of this service.', $result);
+    same('an unreadable service row writes nothing', 0, panelWrites());
+
+    linkReseller(array('status' => 'Suspended'));
+    accessHosting('not a date');
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams());
+    same('an invalid next due date stops instead of granting', 'The next due date of this service is not a valid date.', $result);
+    same('an invalid next due date writes nothing', 0, panelWrites());
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = 'Could not reach the panel.';
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('a failed grant returns the error', 'Could not reach the panel.', $result);
+    same('the account was created once', 1, count(apiCalls('createReseller')));
+    same('the link is already saved', '770001', storedField('panel_account_id'));
+    same('the service row waits as Created', 'Created', storedField('status'));
+    same('the credentials are already on the service', 'xtxxxxxxxx', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['username']);
+
+    \WhmcsXtreamAI\PanelApi::$calls = array();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = '';
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('the second create succeeds', 'success', $result);
+    same('the second create never creates another account', 0, count(apiCalls('createReseller')));
+    same('the second create never adds credits', 0, count(apiCalls('adjustResellerCredits')));
+    same('the second create only grants', array('setResellerBillingExpiry'), callNames());
+    same('the second create targets the linked account', '770001', firstArgs('setResellerBillingExpiry')[1]);
+    same('the second create ends active', 'Active', storedField('status'));
+    same('the second create stores the expiry', (string) accessTarget($future), storedField('expires_at'));
+
+    \WhmcsXtreamAI\PanelApi::$calls = array();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same(
+        'a third create is refused as already linked',
+        'This service is already linked to reseller "xtxxxxxxxx" (id 770001). Use Renew to add a period, or Terminate it first to provision a new account.',
+        $result
+    );
+    same('the refused create writes nothing', 0, panelWrites() + count(apiCalls('createReseller')));
+
+    section('X. Linked reseller activation');
+
+    linkReseller(array('status' => 'Linked'));
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('activating a linked reseller returns success', 'success', $result);
+    same('activation never creates an account', 0, count(apiCalls('createReseller')));
+    same('activation adds the product credits then grants', array('adjustResellerCredits', 'setResellerBillingExpiry'), callNames());
+    same('activation credits the linked account', array(1, '55501', 10.0, 'WHMCS activation service #135'), firstArgs('adjustResellerCredits'));
+    same('activation grants until the next due date', accessTarget($future), firstArgs('setResellerBillingExpiry')[2]);
+    same('activation ends active', 'Active', storedField('status'));
+    same(
+        'activation records what happened',
+        'Activated linked reseller reseller_demo · +10 credits (balance 150) · Panel access until ' . $future . ' 23:59 UTC',
+        storedField('last_action')
+    );
+
+    \WhmcsXtreamAI\PanelApi::$calls = array();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same(
+        'a second create after activation is refused',
+        'This service is already linked to reseller "reseller_demo" (id 55501). Use Renew to add a period, or Terminate it first to provision a new account.',
+        $result
+    );
+    same('the refused create sends no write', 0, panelWrites() + count(apiCalls('createReseller')));
+
+    linkReseller(array('status' => 'Linked'));
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams());
+    same('activation without credits returns success', 'success', $result);
+    same('activation without credits only grants', array('setResellerBillingExpiry'), callNames());
+
+    linkReseller(array('status' => 'Linked'));
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = 'Could not reach the panel.';
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('a failed grant during activation returns the error', 'Could not reach the panel.', $result);
+    same('the activation credits were added once', 1, count(apiCalls('adjustResellerCredits')));
+    same('the failed activation waits as Created', 'Created', storedField('status'));
+    \WhmcsXtreamAI\PanelApi::$calls = array();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = '';
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('the retried activation succeeds', 'success', $result);
+    same('the retried activation never adds credits again', 0, count(apiCalls('adjustResellerCredits')));
+    same('the retried activation only grants', array('setResellerBillingExpiry'), callNames());
+
+    linkReseller(array('status' => 'Linked'));
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption13' => 'off', 'configoption6' => '10')));
+    same('activation with access off returns success', 'success', $result);
+    same('activation with access off only adds credits', array('adjustResellerCredits'), callNames());
+    same('activation with access off ends active', 'Active', storedField('status'));
+    same(
+        'activation with access off records it',
+        'Activated linked reseller reseller_demo · +10 credits (balance 150) · Panel access not managed by WHMCS',
+        storedField('last_action')
+    );
+    \WhmcsXtreamAI\PanelApi::$calls = array();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption13' => 'off', 'configoption6' => '10')));
+    same(
+        'a second create with access off is refused',
+        'This service is already linked to reseller "reseller_demo" (id 55501). Use Renew to add a period, or Terminate it first to provision a new account.',
+        $result
+    );
+    same('the refused create with access off writes nothing', 0, panelWrites() + count(apiCalls('createReseller')));
+
+    linkReseller(array('status' => 'Linked'));
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption13' => 'off')));
+    same('activation with access off and no credits returns success', 'success', $result);
+    same('activation with access off and no credits sends nothing', array(), callNames());
+    same('activation with access off and no credits ends active', 'Active', storedField('status'));
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_CreateAccount(accessParams(array('configoption13' => 'off')));
+    same(
+        'create on an active linked service with access off no longer creates a second account',
+        'This service is already linked to reseller "reseller_demo" (id 55501). Use Renew to add a period, or Terminate it first to provision a new account.',
+        $result
+    );
+    same('the second account is never created', 0, count(apiCalls('createReseller')));
+    same('the link is untouched', '55501', storedField('panel_account_id'));
+
+    section('Y. Renew with panel access');
+
+    linkReseller();
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_Renew(accessParams(array('configoption6' => '10')));
+    same('renew in date mode returns success', 'success', $result);
+    same('renew adds credits then grants', array('adjustResellerCredits', 'setResellerBillingExpiry'), callNames());
+    same('renew keeps the credit reason', 'WHMCS renewal service #135', firstArgs('adjustResellerCredits')[3]);
+    same('renew grants until the next due date', accessTarget($future), firstArgs('setResellerBillingExpiry')[2]);
+    same('renew stores the expiry', (string) accessTarget($future), storedField('expires_at'));
+    same(
+        'renew records what happened',
+        'Renewed · +10 credits · Panel access until ' . $future . ' 23:59 UTC',
+        storedField('last_action')
+    );
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_Renew(accessParams());
+    same('renew without credits only grants', array('setResellerBillingExpiry'), callNames());
+
+    linkReseller();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingExpires = time() + 5 * 86400;
+    $beforeRenew = \WhmcsXtreamAI\PanelApi::$billingExpires;
+    $result = xtreamai_Renew(accessParams(array('configoption14' => '30', 'configoption6' => '10')));
+    same('renew in days mode returns success', 'success', $result);
+    same('renew in days mode adds credits, reads, then extends', array('adjustResellerCredits', 'resellerBillingExpiry', 'extendResellerBillingExpiry'), callNames());
+    same('renew in days mode extends from the current expiry', $beforeRenew + 30 * 86400, \WhmcsXtreamAI\PanelApi::$billingExpires);
+    same(
+        'renew in days mode keys the extension on the expiry before',
+        hash('sha256', 'whmcs-access|135|' . $beforeRenew . '|30'),
+        firstArgs('extendResellerBillingExpiry')[4]
+    );
+    same('renew in days mode stores the new expiry', (string) ($beforeRenew + 30 * 86400), storedField('expires_at'));
+
+    section('Z. Suspend, Unsuspend and Terminate with panel access');
+
+    linkReseller(array('expires_at' => (string) accessTarget($future)));
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_SuspendAccount(accessParams());
+    same('suspend returns success', 'success', $result);
+    same('suspend only closes the access', array('setResellerBillingExpiry'), callNames());
+    ok('suspend expires the access right now', nearNow(firstArgs('setResellerBillingExpiry')[2], -1), json_encode(firstArgs('setResellerBillingExpiry')));
+    same('suspend gives a suspension reason', 'WHMCS suspension service #135', firstArgs('setResellerBillingExpiry')[3]);
+    same('suspend never changes the reseller status', 0, count(apiCalls('setResellerStatus')));
+    same('suspend marks the service suspended', 'Suspended', storedField('status'));
+    same('suspend keeps the last granted expiry', (string) accessTarget($future), storedField('expires_at'));
+    same('suspend records it', 'Suspended: panel access closed; credits, lines and sub-resellers kept', storedField('last_action'));
+
+    linkReseller();
+    resetApi();
+    $result = xtreamai_TerminateAccount(accessParams());
+    same('terminate returns success', 'success', $result);
+    same('terminate only closes the access', array('setResellerBillingExpiry'), callNames());
+    ok('terminate expires the access right now', nearNow(firstArgs('setResellerBillingExpiry')[2], -1));
+    same('terminate gives a termination reason', 'WHMCS termination service #135', firstArgs('setResellerBillingExpiry')[3]);
+    same('terminate unlinks the service', array(135), \WhmcsXtreamAI\ServiceStore::$unlinks);
+
+    linkReseller();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = 'Could not reach the panel.';
+    $result = xtreamai_TerminateAccount(accessParams());
+    same('a failed terminate returns the error', 'Could not reach the panel.', $result);
+    same('a failed terminate keeps the link', array(), \WhmcsXtreamAI\ServiceStore::$unlinks);
+
+    linkReseller(array('status' => 'Suspended'));
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams());
+    same('unsuspend in date mode returns success', 'success', $result);
+    same('unsuspend in date mode restores the paid period', accessTarget($future), firstArgs('setResellerBillingExpiry')[2]);
+    same('unsuspend marks the service active', 'Active', storedField('status'));
+    same('unsuspend records it', 'Unsuspended · Panel access until ' . $future . ' 23:59 UTC', storedField('last_action'));
+
+    linkReseller(array('status' => 'Suspended'));
+    accessHosting($past);
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams());
+    same('unsuspend with nothing paid ahead returns success', 'success', $result);
+    same('unsuspend with nothing paid ahead writes nothing', 0, panelWrites());
+    same('unsuspend with nothing paid ahead still marks the service active', 'Active', storedField('status'));
+    same(
+        'unsuspend with nothing paid ahead says so',
+        'Unsuspended: no paid period left, panel access not changed; it returns with the next payment',
+        storedField('last_action')
+    );
+
+    linkReseller(array('status' => 'Suspended'));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('billingcycle' => 'Free Account')));
+    same('unsuspend without next due date gives back the never expiring access', null, firstArgs('setResellerBillingExpiry')[2]);
+
+    $paidAhead = time() + 12 * 86400;
+    linkReseller(array('status' => 'Suspended', 'expires_at' => (string) $paidAhead));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('configoption14' => '30')));
+    same('unsuspend in days mode returns success', 'success', $result);
+    same('unsuspend in days mode restores the stored expiry', array('setResellerBillingExpiry'), callNames());
+    same('unsuspend in days mode sets that exact value', $paidAhead, firstArgs('setResellerBillingExpiry')[2]);
+    same('unsuspend in days mode never extends', 0, count(apiCalls('extendResellerBillingExpiry')));
+
+    linkReseller(array('status' => 'Suspended', 'expires_at' => 'never'));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('configoption14' => '30')));
+    same('unsuspend in days mode restores a never expiring access', null, firstArgs('setResellerBillingExpiry')[2]);
+    same('a restored never expiring access is recorded', 'Unsuspended · Panel access: never expires', storedField('last_action'));
+
+    linkReseller(array('status' => 'Suspended', 'expires_at' => (string) (time() - 3 * 86400)));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('configoption14' => '30')));
+    same('unsuspend in days mode with a past expiry returns success', 'success', $result);
+    same('unsuspend in days mode with a past expiry writes nothing', 0, panelWrites());
+
+    linkReseller(array('status' => 'Suspended', 'expires_at' => null));
+    resetApi();
+    $result = xtreamai_UnsuspendAccount(accessParams(array('configoption14' => '30')));
+    same('unsuspend in days mode with no stored expiry writes nothing', 0, panelWrites());
+    same('unsuspend in days mode with no stored expiry returns success', 'success', $result);
+
+    $orders = array(
+        'unsuspend then renew' => array('xtreamai_UnsuspendAccount', 'xtreamai_Renew'),
+        'renew then unsuspend' => array('xtreamai_Renew', 'xtreamai_UnsuspendAccount'),
+    );
+
+    $dateFinal = array();
+    foreach ($orders as $label => $order) {
+        linkReseller(array('status' => 'Suspended', 'expires_at' => (string) accessTarget($past)));
+        accessHosting($future);
+        resetApi();
+        \WhmcsXtreamAI\PanelApi::$billingExpires = time() - 5 * 86400;
+        foreach ($order as $fn) {
+            same('date mode ' . $label . ': ' . $fn . ' succeeds', 'success', $fn(accessParams()));
+        }
+        $dateFinal[$label] = \WhmcsXtreamAI\PanelApi::$billingExpires;
+        same('date mode ' . $label . ' ends on the paid next due date', accessTarget($future), $dateFinal[$label]);
+        same('date mode ' . $label . ' ends active', 'Active', storedField('status'));
+    }
+    same('date mode: both orders give the same expiry', $dateFinal['unsuspend then renew'], $dateFinal['renew then unsuspend']);
+
+    $daysFinal = array();
+    foreach ($orders as $label => $order) {
+        linkReseller(array('status' => 'Suspended', 'expires_at' => (string) (time() - 4 * 86400)));
+        resetApi();
+        \WhmcsXtreamAI\PanelApi::$billingExpires = time() - 2 * 86400;
+        foreach ($order as $fn) {
+            same('days mode ' . $label . ': ' . $fn . ' succeeds', 'success', $fn(accessParams(array('configoption14' => '30'))));
+        }
+        $daysFinal[$label] = \WhmcsXtreamAI\PanelApi::$billingExpires;
+        same('days mode ' . $label . ' extends once', 1, count(apiCalls('extendResellerBillingExpiry')));
+        ok('days mode ' . $label . ' ends one period from now', nearNow($daysFinal[$label], 30 * 86400), (string) $daysFinal[$label]);
+        same('days mode ' . $label . ' stores the final expiry', (string) $daysFinal[$label], storedField('expires_at'));
+        same('days mode ' . $label . ' ends active', 'Active', storedField('status'));
+    }
+    ok(
+        'days mode: both orders give the same single period',
+        abs($daysFinal['unsuspend then renew'] - $daysFinal['renew then unsuspend']) <= 2,
+        json_encode($daysFinal)
+    );
+
+    section('AA. Admin key and panel support');
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    accessHosting($future);
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
+    $result = xtreamai_CreateAccount(accessParams());
+    same('create with a reseller key is refused', $adminKeyMessage, $result);
+    same('create with a reseller key creates nothing', 0, count(apiCalls('createReseller')));
+    same('create with a reseller key links nothing', array(), \WhmcsXtreamAI\ServiceStore::$links);
+
+    foreach (array('xtreamai_Renew', 'xtreamai_SuspendAccount', 'xtreamai_UnsuspendAccount', 'xtreamai_TerminateAccount') as $fn) {
+        linkReseller(array('status' => 'Suspended', 'expires_at' => (string) (time() + 86400)));
+        resetApi();
+        \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
+        $result = $fn(accessParams(array('configoption6' => '10')));
+        same($fn . ' with a reseller key is refused', $adminKeyMessage, $result);
+        same($fn . ' with a reseller key writes nothing', 0, panelWrites());
+        same($fn . ' with a reseller key never unlinks', array(), \WhmcsXtreamAI\ServiceStore::$unlinks);
+    }
+
+    linkReseller(array('status' => 'Linked'));
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
+    $result = xtreamai_CreateAccount(accessParams(array('configoption6' => '10')));
+    same('activation with a reseller key is refused', $adminKeyMessage, $result);
+    same('activation with a reseller key adds no credits', 0, panelWrites());
+    same('activation with a reseller key keeps the Linked state', 'Linked', storedField('status'));
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'admin';
+
+    $unsupported = 'This panel does not support managing reseller access yet. Update the panel, or set Panel access to Not managed on this product.';
+    linkReseller();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingWriteError = $unsupported;
+    $result = xtreamai_SuspendAccount(accessParams());
+    same('an unsupported panel is explained on suspend', $unsupported, $result);
+    same('an unsupported panel leaves the service status alone', 'Active', storedField('status'));
+
+    section('AB. Link existing reseller');
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = array(
+        array('id' => 135, 'username' => '', 'password' => 'encrypted:KeepMe123', 'nextduedate' => $future),
+    );
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55501', 'username' => 'Reseller_Demo', 'member_group_id' => 3);
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => ' reseller_demo ')));
+    same('linking an existing reseller succeeds', 'success', $result);
+    same('the lookup uses the service username', array(1, 'reseller_demo'), firstArgs('findResellerByUsername'));
+    same('linking writes nothing to the panel', 0, panelWrites() + count(apiCalls('createReseller')));
+    same('linking stores the account', '55501', storedField('panel_account_id'));
+    same('linking stores the panel spelling of the username', 'Reseller_Demo', storedField('username'));
+    same('linking leaves the service Linked', 'Linked', storedField('status'));
+    same('linking records it', 'Linked to existing reseller #55501 (Reseller_Demo)', storedField('last_action'));
+    same('linking writes the username on the service', 'Reseller_Demo', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['username']);
+    same('linking blanks the WHMCS-generated password', '', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['password']);
+    same(
+        'linking checks the other services of the account',
+        array(array('panel_id' => 1, 'panel_account_id' => '55501', 'except' => 135)),
+        \WhmcsXtreamAI\ServiceStore::$accountLookups
+    );
+
+    resetApi();
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'reseller_demo')));
+    same(
+        'an already linked service is refused',
+        'This service is already linked to reseller "Reseller_Demo" (id 55501).',
+        $result
+    );
+    same('the already linked service never searches the panel', 0, count(apiCalls('findResellerByUsername')));
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'missing_demo')));
+    same('an unknown reseller is refused', 'No reseller with username "missing_demo" was found on this panel.', $result);
+    same('an unknown reseller links nothing', array(), \WhmcsXtreamAI\ServiceStore::$links);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55502', 'username' => 'owner_demo', 'member_group_id' => 1);
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'owner_demo')));
+    same(
+        'an account in the administrators group is refused',
+        'The username "owner_demo" belongs to a panel administrator and cannot be linked as a Sub-Reseller.',
+        $result
+    );
+    same('the administrators group links nothing', array(), \WhmcsXtreamAI\ServiceStore::$links);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '260595', 'username' => 'keyowner_demo', 'member_group_id' => 2);
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'keyowner_demo')));
+    same(
+        'the account that owns the admin key is refused',
+        'The username "keyowner_demo" belongs to a panel administrator and cannot be linked as a Sub-Reseller.',
+        $result
+    );
+    same('the key owner links nothing', array(), \WhmcsXtreamAI\ServiceStore::$links);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55501', 'username' => 'reseller_demo', 'member_group_id' => 3);
+    \WhmcsXtreamAI\ServiceStore::$accountServices = array('1:55501' => 4100);
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'reseller_demo')));
+    same(
+        'an account linked to another Sub-Reseller service is refused',
+        'The reseller "reseller_demo" is already linked to WHMCS service #4100. Terminate that service first, or link another account.',
+        $result
+    );
+    same('the second link is never saved', array(), \WhmcsXtreamAI\ServiceStore::$links);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => '  ')));
+    same(
+        'an empty Username field is refused',
+        'Type the panel username in the Username field of this service, save, then press Link existing reseller.',
+        $result
+    );
+    same('an empty Username field never searches the panel', 0, count(apiCalls('findResellerByUsername')));
+
+    foreach (array('line', 'topup') as $type) {
+        \WhmcsXtreamAI\ServiceStore::$rows = array();
+        resetApi();
+        $result = xtreamai_link_existing_reseller(baseParams(array('configoption5' => $type, 'username' => 'reseller_demo')));
+        same(
+            'a ' . $type . ' product cannot link a reseller',
+            'Link existing reseller is only available for Sub-Reseller products.',
+            $result
+        );
+        same('a ' . $type . ' product never searches the panel', 0, count(apiCalls('findResellerByUsername')));
+    }
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'reseller';
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55501', 'username' => 'reseller_demo', 'member_group_id' => 3);
+    $result = xtreamai_link_existing_reseller(accessParams(array('username' => 'reseller_demo')));
+    same(
+        'a reseller key cannot link a reseller',
+        'Linking an existing reseller requires an admin panel key on this panel entry.',
+        $result
+    );
+    same('a reseller key never searches the panel', 0, count(apiCalls('findResellerByUsername')));
+    \WhmcsXtreamAI\PanelApi::$keyTypeValue = 'admin';
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55501', 'username' => 'reseller_demo', 'member_group_id' => 3);
+    $result = xtreamai_link_existing_reseller(accessParams(array('configoption13' => 'off', 'username' => 'reseller_demo')));
+    same('linking also works with access off', 'success', $result);
+    same('linking with access off leaves the service Linked', 'Linked', storedField('status'));
+
+    section('AC. Set panel access to next due date');
+
+    linkReseller(array('expires_at' => (string) (time() + 300 * 86400)));
+    accessHosting($future);
+    resetApi();
+    $result = xtreamai_sync_panel_access(accessParams());
+    same('the sync button succeeds', 'success', $result);
+    same('the sync button forces the next due date, also when shorter', accessTarget($future), firstArgs('setResellerBillingExpiry')[2]);
+    same('the sync button stores the value', (string) accessTarget($future), storedField('expires_at'));
+    same('the sync button keeps the service status', 'Active', storedField('status'));
+    same(
+        'the sync button records it',
+        'Set from the next due date · Panel access until ' . $future . ' 23:59 UTC',
+        storedField('last_action')
+    );
+
+    $syncError = 'Set panel access to next due date is only available for Sub-Reseller products with Panel access set to Managed and Panel access days set to 0.';
+    linkReseller();
+    resetApi();
+    same('the sync button refuses days mode', $syncError, xtreamai_sync_panel_access(accessParams(array('configoption14' => '30'))));
+    same('the sync button refuses access off', $syncError, xtreamai_sync_panel_access(accessParams(array('configoption13' => 'off'))));
+    same('the sync button refuses line products', $syncError, xtreamai_sync_panel_access(baseParams(array('configoption13' => 'on'))));
+    same('the refused sync writes nothing', 0, panelWrites());
+
+    section('AD. Admin tab panel access row');
+
+    $accessCases = array(
+        'never' => array(null, 'Never expires'),
+        'future' => array(1924991999, 'Until 2030-12-31 23:59 UTC'),
+        'past' => array(1735689599, 'Expired since 2024-12-31 23:59 UTC'),
+    );
+    foreach ($accessCases as $label => $case) {
+        linkReseller();
+        accessHosting($future);
+        resetApi();
+        \WhmcsXtreamAI\PanelApi::$billingExpires = $case[0];
+        $fields = xtreamai_AdminServicesTabFields(accessParams());
+        same('the tab shows ' . $label . ' panel access', $case[1], isset($fields['Panel access']) ? $fields['Panel access'] : null);
+    }
+    same('the tab keeps the existing rows', true, isset($fields['Panel line ID'], $fields['Panel username'], $fields['Last module action'], $fields['Panel checked']));
+
+    linkReseller();
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingReadError = 'Could not reach the panel.';
+    $fields = xtreamai_AdminServicesTabFields(accessParams());
+    same('a failed read shows a dash', '-', isset($fields['Panel access']) ? $fields['Panel access'] : null);
+
+    linkReseller();
+    resetApi();
+    $fields = xtreamai_AdminServicesTabFields(accessParams(array('configoption13' => 'off')));
+    ok('access off adds no row', !array_key_exists('Panel access', $fields));
+    same('access off never reads the access', 0, count(apiCalls('resellerBillingExpiry')));
+
+    linkReseller(array('username' => '<b>demo</b>'));
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$billingExpires = null;
+    $fields = xtreamai_AdminServicesTabFields(accessParams());
+    same('the tab still escapes the other rows', '&lt;b&gt;demo&lt;/b&gt;', $fields['Panel username']);
+
+    linkReseller(array('expires_at' => '1924991999'));
+    resetApi();
+    $fields = xtreamai_AdminServicesTabFields(accessParams());
+    same('the stored access shows as a date in Panel expiry', '31/12/2030', $fields['Panel expiry']);
+    ok('the stored access never raises a divergence warning', !isset($fields['Warning']));
+
+    linkReseller(array('expires_at' => 'never'));
+    resetApi();
+    $fields = xtreamai_AdminServicesTabFields(accessParams());
+    same('a never expiring stored access shows as Never', 'Never', $fields['Panel expiry']);
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = hostingRow();
+    resetApi();
+
+    section('AE. Client area password after linking a reseller');
+
+    function hostingPasswordParam()
+    {
+        $stored = (string) \WHMCS\Database\Capsule::$rows['tblhosting'][0]['password'];
+
+        return strpos($stored, 'encrypted:') === 0 ? substr($stored, 10) : $stored;
+    }
+
+    function passwordRowRenders($password)
+    {
+        $template = (string) file_get_contents(__DIR__ . '/../modules/servers/xtreamai/templates/overview.tpl');
+        $pattern = '/\{if \$password != \'\'\}\s*<div class="xtai-client-row">\s*<dt>Password<\/dt>.*?<\/div>\s*\{\/if\}/s';
+        if (preg_match($pattern, $template, $match) !== 1) {
+            return null;
+        }
+        if (substr_count($template, '<dt>Password</dt>') !== 1) {
+            return null;
+        }
+
+        return (string) $password !== '';
+    }
+
+    $template = (string) file_get_contents(__DIR__ . '/../modules/servers/xtreamai/templates/overview.tpl');
+    ok('the template guards the only Password row', passwordRowRenders('x') === true);
+    ok(
+        'the guarded row keeps its markup',
+        strpos($template, '<code id="xtai-line-password" class="xtai-client-code">{$password|escape}</code>') !== false
+            && strpos($template, '<button type="button" class="btn btn-default btn-sm" id="xtai-password-toggle">Show</button>') !== false
+    );
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = array(
+        array('id' => 135, 'username' => '', 'password' => 'encrypted:Generated99', 'nextduedate' => $future),
+    );
+    resetApi();
+    \WhmcsXtreamAI\PanelApi::$findResellerResult = array('id' => '55501', 'username' => 'reseller_demo', 'member_group_id' => 3);
+    same('the reseller is linked', 'success', xtreamai_link_existing_reseller(accessParams(array('username' => 'reseller_demo'))));
+    same('linking blanks the WHMCS password with a plain empty value', '', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['password']);
+    $area = xtreamai_ClientArea(accessParams(array('username' => 'reseller_demo', 'password' => hostingPasswordParam())));
+    same('the client area gets no password for the linked reseller', '', $area['templateVariables']['password']);
+    same('the client area still shows the username', 'reseller_demo', $area['templateVariables']['username']);
+    same('the Password row is hidden for the linked reseller', false, passwordRowRenders($area['templateVariables']['password']));
+
+    resetApi();
+    same('Change Password succeeds on the linked reseller', 'success', xtreamai_ChangePassword(accessParams(array('username' => 'reseller_demo', 'password' => hostingPasswordParam()))));
+    same('Change Password sets a new panel password', array(1, '55501', 'xxxxxxxxxx'), firstArgs('resetResellerPassword'));
+    same('Change Password stores the new password', 'encrypted:xxxxxxxxxx', \WHMCS\Database\Capsule::$rows['tblhosting'][0]['password']);
+    $area = xtreamai_ClientArea(accessParams(array('username' => 'reseller_demo', 'password' => hostingPasswordParam())));
+    same('the client area gets the new password', 'xxxxxxxxxx', $area['templateVariables']['password']);
+    same('the Password row shows again after Change Password', true, passwordRowRenders($area['templateVariables']['password']));
+
+    \WhmcsXtreamAI\ServiceStore::$rows = array();
+    \WHMCS\Database\Capsule::$rows['tblhosting'] = hostingRow();
+    resetApi();
+    same('a module-created reseller still provisions', 'success', xtreamai_CreateAccount(resellerParams()));
+    $area = xtreamai_ClientArea(resellerParams(array('password' => hostingPasswordParam())));
+    same('a module-created reseller keeps its password', 'xxxxxxxxxx', $area['templateVariables']['password']);
+    same('a module-created reseller still renders the Password row', true, passwordRowRenders($area['templateVariables']['password']));
+
+    linkService();
+    resetApi();
+    $area = xtreamai_ClientArea(baseParams());
+    same('a line service still gets its password', 'LinePass123', $area['templateVariables']['password']);
+    same('a line service still renders the Password row', true, passwordRowRenders($area['templateVariables']['password']));
 
     \WhmcsXtreamAI\ServiceStore::$rows = array();
     \WHMCS\Database\Capsule::$rows['tblhosting'] = hostingRow();

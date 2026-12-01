@@ -206,6 +206,23 @@ function xtreamai_ConfigOptions()
             'Default' => 'off',
             'Description' => 'Line and Sub-Reseller products. With "Customer types it", add a custom field to this product named "Panel password" (type Password, Show on Order Form). The customer chooses the password at checkout: 8 to 32 characters, no spaces and none of % & ? # / \\ + " < >. After the account is created the module clears that field on the WHMCS service, and the password is kept on the service as usual. With the field empty, or with this option off, passwords are generated as today.',
         ],
+        'panel_access' => [
+            'FriendlyName' => 'Panel access',
+            'Type' => 'dropdown',
+            'Options' => [
+                'off' => 'Not managed by WHMCS (default)',
+                'on' => 'Managed: panel access follows the payments of this service',
+            ],
+            'Default' => 'off',
+            'Description' => 'Sub-Reseller products only. With "Managed", each payment of this service gives the account access to the panel for the paid period. When the service is suspended or terminated the account can no longer operate in the panel, but it keeps its credits, lines and sub-resellers; access comes back when the service is paid again. If the panel is set to ban the lines of expired resellers, those lines are paused too until the access comes back. Requires an Admin panel key. With "Not managed" (default) WHMCS never changes the panel access of the account.',
+        ],
+        'panel_access_days' => [
+            'FriendlyName' => 'Panel access days',
+            'Type' => 'text',
+            'Size' => '5',
+            'Default' => '0',
+            'Description' => 'Sub-Reseller products with Panel access set to Managed. 0 = access lasts until the Next Due Date of the service (recommended for recurring cycles). Any other number = days of access added by each payment (1 to 3650).',
+        ],
     ];
 }
 
@@ -304,6 +321,8 @@ function xtreamai_accountTypeVisibility(): string
         var $scope = $('[name="packageconfigoption[10]"]').first();
         var $customer = $('[name="packageconfigoption[11]"]').first();
         var $password = $('[name="packageconfigoption[12]"]').first();
+        var $access = $('[name="packageconfigoption[13]"]').first();
+        var $accessDays = $('[name="packageconfigoption[14]"]').first();
         if (!$type.length || !$credits.length || $type.data('xtai-account-ready')) { return; }
         $type.data('xtai-account-ready', 1);
         function toggleCells($field, show) {
@@ -322,6 +341,8 @@ function xtreamai_accountTypeVisibility(): string
             if ($scope.length) { toggleCells($scope, isTopUp); }
             if ($customer.length) { toggleCells($customer, !isTopUp); }
             if ($password.length) { toggleCells($password, !isTopUp); }
+            if ($access.length) { toggleCells($access, isReseller); }
+            if ($accessDays.length) { toggleCells($accessDays, isReseller); }
         }
         $type.on('change.xtaiAccount', apply);
         apply();
@@ -854,6 +875,184 @@ function xtreamai_customerPasswordEnabled(array $params): bool
     return strtolower(trim((string) $raw)) === 'on';
 }
 
+function xtreamai_panelAccessOption(array $params): string
+{
+    $raw = $params['configoption13'] ?? ($params['configoptions']['panel_access'] ?? '');
+    if (is_array($raw)) {
+        $raw = reset($raw);
+    }
+    return strtolower(trim((string) $raw)) === 'on' ? 'on' : 'off';
+}
+
+function xtreamai_panelAccessManaged(array $params): bool
+{
+    return xtreamai_accountType($params) === 'reseller' && xtreamai_panelAccessOption($params) === 'on';
+}
+
+function xtreamai_panelAccessDays(array $params): int
+{
+    $raw = $params['configoption14'] ?? ($params['configoptions']['panel_access_days'] ?? '0');
+    if (is_array($raw)) {
+        $raw = reset($raw);
+    }
+    $raw = trim((string) $raw);
+    if (preg_match('/^-?\d+$/', $raw) !== 1) {
+        return 0;
+    }
+    return xtreamai_clamp((int) $raw, 0, 3650);
+}
+
+function xtreamai_requirePanelAccessKey(int $panelId): void
+{
+    if (\WhmcsXtreamAI\PanelApi::keyType($panelId) !== 'admin') {
+        throw new \RuntimeException('Managing reseller panel access requires an admin panel key on this panel entry.');
+    }
+}
+
+function xtreamai_panelAccessTarget(array $params, int $serviceId): ?int
+{
+    if (xtreamai_hidesNextDueDate((string) ($params['billingcycle'] ?? ''))) {
+        return null;
+    }
+    $hosting = Capsule::table('tblhosting')->where('id', $serviceId)->first();
+    if (!$hosting) {
+        throw new \RuntimeException('Could not read the next due date of this service.');
+    }
+    $nextDue = trim((string) ($hosting->nextduedate ?? ''));
+    if ($nextDue === '' || strpos($nextDue, '0000-00-00') === 0) {
+        return null;
+    }
+    $start = xtreamai_dateTimestamp($nextDue, 23);
+    if ($start === null) {
+        throw new \RuntimeException('The next due date of this service is not a valid date.');
+    }
+    return $start + 3599;
+}
+
+function xtreamai_panelAccessStoredValue(?int $expiresAt): string
+{
+    return $expiresAt === null ? 'never' : (string) $expiresAt;
+}
+
+function xtreamai_panelAccessStored($row): array
+{
+    $raw = $row ? strtolower(trim((string) ($row->expires_at ?? ''))) : '';
+    if ($raw === 'never') {
+        return ['known' => true, 'expires' => null];
+    }
+    if (preg_match('/^\d{1,10}$/', $raw) === 1 && (int) $raw > 0) {
+        return ['known' => true, 'expires' => (int) $raw];
+    }
+    return ['known' => false, 'expires' => null];
+}
+
+function xtreamai_panelAccessMoment(int $timestamp): string
+{
+    return gmdate('Y-m-d H:i', $timestamp) . ' UTC';
+}
+
+function xtreamai_panelAccessLabel(?int $expiresAt): string
+{
+    return $expiresAt === null
+        ? 'Panel access: never expires'
+        : 'Panel access until ' . xtreamai_panelAccessMoment($expiresAt);
+}
+
+function xtreamai_panelAccessState(?int $expiresAt): string
+{
+    if ($expiresAt === null) {
+        return 'Never expires';
+    }
+    if ($expiresAt > time()) {
+        return 'Until ' . xtreamai_panelAccessMoment($expiresAt);
+    }
+    return 'Expired since ' . xtreamai_panelAccessMoment($expiresAt);
+}
+
+function xtreamai_grantPanelAccess(array $params, int $panelId, string $resellerId, int $serviceId): ?int
+{
+    $days = xtreamai_panelAccessDays($params);
+    if ($days > 0) {
+        $before = \WhmcsXtreamAI\PanelApi::resellerBillingExpiry($panelId, $resellerId);
+        $idempotencyKey = hash(
+            'sha256',
+            'whmcs-access|' . $serviceId . '|' . ($before === null ? 'never' : (string) $before) . '|' . $days
+        );
+
+        return \WhmcsXtreamAI\PanelApi::extendResellerBillingExpiry(
+            $panelId,
+            $resellerId,
+            $days,
+            'WHMCS payment service #' . $serviceId,
+            $idempotencyKey
+        );
+    }
+
+    return \WhmcsXtreamAI\PanelApi::setResellerBillingExpiry(
+        $panelId,
+        $resellerId,
+        xtreamai_panelAccessTarget($params, $serviceId),
+        'WHMCS payment service #' . $serviceId
+    );
+}
+
+function xtreamai_closePanelAccess(int $panelId, string $resellerId, string $reason): void
+{
+    \WhmcsXtreamAI\PanelApi::setResellerBillingExpiry($panelId, $resellerId, time() - 1, $reason);
+}
+
+function xtreamai_finishResellerActivation(array $params, int $panelId, int $serviceId, $row, string $prefix): string
+{
+    $resellerId = (string) $row->panel_account_id;
+
+    if (!xtreamai_panelAccessManaged($params)) {
+        \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active');
+        \WhmcsXtreamAI\ServiceStore::recordAction($serviceId, $prefix . 'Panel access not managed by WHMCS');
+
+        return 'success';
+    }
+
+    $expiresAt = xtreamai_grantPanelAccess($params, $panelId, $resellerId, $serviceId);
+    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active', xtreamai_panelAccessStoredValue($expiresAt));
+    \WhmcsXtreamAI\ServiceStore::recordAction($serviceId, $prefix . xtreamai_panelAccessLabel($expiresAt));
+
+    return 'success';
+}
+
+function xtreamai_activateLinkedReseller(array $params, int $panelId, int $serviceId, $row): string
+{
+    $managed = xtreamai_panelAccessManaged($params);
+    if ($managed) {
+        xtreamai_requirePanelAccessKey($panelId);
+    }
+
+    $credits = xtreamai_resellerCredits($params);
+    $prefix = 'Activated linked reseller ' . (string) $row->username . ' · ';
+    if ($credits > 0) {
+        if (\WhmcsXtreamAI\PanelApi::keyType($panelId) !== 'admin') {
+            throw new \RuntimeException('Adding the product Credits to a linked reseller requires an admin panel key on this panel entry.');
+        }
+        $balance = \WhmcsXtreamAI\PanelApi::adjustResellerCredits(
+            $panelId,
+            (string) $row->panel_account_id,
+            $credits,
+            'WHMCS activation service #' . $serviceId
+        );
+        $prefix .= '+' . xtreamai_formatCredits($credits) . ' credits'
+            . ($balance !== '' ? ' (balance ' . $balance . ')' : '') . ' · ';
+    }
+
+    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Created');
+
+    return xtreamai_finishResellerActivation($params, $panelId, $serviceId, $row, $prefix);
+}
+
+function xtreamai_alreadyLinkedResellerMessage($row): string
+{
+    return 'This service is already linked to reseller "' . (string) $row->username . '" (id '
+        . (string) $row->panel_account_id . '). Use Renew to add a period, or Terminate it first to provision a new account.';
+}
+
 function xtreamai_customerPasswordField(array $params): string
 {
     return xtreamai_customFieldValue($params, ['panel_password', 'password', 'line_password', 'reseller_password'], false);
@@ -1015,6 +1214,14 @@ function xtreamai_updateHostingCredentials(int $serviceId, string $username, str
     if ($update) {
         Capsule::table('tblhosting')->where('id', $serviceId)->update($update);
     }
+}
+
+function xtreamai_clearHostingPassword(int $serviceId): void
+{
+    if ($serviceId < 1) {
+        return;
+    }
+    Capsule::table('tblhosting')->where('id', $serviceId)->update(['password' => '']);
 }
 
 function xtreamai_formatDuration(int $seconds): string
@@ -1501,6 +1708,33 @@ function xtreamai_createResellerAccount(array $params): string
         throw new \RuntimeException('Invalid service id.');
     }
 
+    $existing = \WhmcsXtreamAI\ServiceStore::find($serviceId);
+    if ($existing && !empty($existing->panel_account_id)) {
+        $existingStatus = (string) ($existing->status ?? '');
+        if ($existingStatus === 'Linked') {
+            return xtreamai_activateLinkedReseller($params, $panelId, $serviceId, $existing);
+        }
+        if ($existingStatus === 'Created') {
+            if (xtreamai_panelAccessManaged($params)) {
+                xtreamai_requirePanelAccessKey($panelId);
+            }
+
+            return xtreamai_finishResellerActivation(
+                $params,
+                $panelId,
+                $serviceId,
+                $existing,
+                'Activated reseller ' . (string) $existing->username . ' · '
+            );
+        }
+        throw new \RuntimeException(xtreamai_alreadyLinkedResellerMessage($existing));
+    }
+
+    $managed = xtreamai_panelAccessManaged($params);
+    if ($managed) {
+        xtreamai_requirePanelAccessKey($panelId);
+    }
+
     $email = trim((string) ($params['clientsdetails']['email'] ?? ''));
     if ($email === '') {
         throw new \RuntimeException('A client email address is required to provision a Sub-Reseller account.');
@@ -1557,12 +1791,18 @@ function xtreamai_createResellerAccount(array $params): string
     $finalUsername = !empty($reseller['username']) ? (string) $reseller['username'] : $username;
 
     \WhmcsXtreamAI\ServiceStore::link($serviceId, $panelId, (string) $reseller['id'], $finalUsername, 0);
-    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active');
+    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, $managed ? 'Created' : 'Active');
 
     xtreamai_updateHostingCredentials($serviceId, $finalUsername, $password);
 
     if ($requestedPassword !== '') {
         xtreamai_clearCustomFieldValue($params, ['panel_password', 'password', 'line_password', 'reseller_password']);
+    }
+
+    if ($managed) {
+        $expiresAt = xtreamai_grantPanelAccess($params, $panelId, (string) $reseller['id'], $serviceId);
+        \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active', xtreamai_panelAccessStoredValue($expiresAt));
+        \WhmcsXtreamAI\ServiceStore::recordAction($serviceId, xtreamai_panelAccessLabel($expiresAt));
     }
 
     return 'success';
@@ -1611,6 +1851,63 @@ function xtreamai_createTopUp(array $params): string
     return 'success';
 }
 
+function xtreamai_suspendPanelAccess(array $params): string
+{
+    $serviceId = (int) ($params['serviceid'] ?? 0);
+    $panelId = xtreamai_requirePanelId($params);
+    xtreamai_requirePanelAccessKey($panelId);
+    $resellerId = xtreamai_lineIdForService($params);
+
+    xtreamai_closePanelAccess($panelId, $resellerId, 'WHMCS suspension service #' . $serviceId);
+
+    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Suspended');
+    \WhmcsXtreamAI\ServiceStore::recordAction(
+        $serviceId,
+        'Suspended: panel access closed; credits, lines and sub-resellers kept'
+    );
+
+    return 'success';
+}
+
+function xtreamai_unsuspendPanelAccess(array $params): string
+{
+    $serviceId = (int) ($params['serviceid'] ?? 0);
+    $panelId = xtreamai_requirePanelId($params);
+    xtreamai_requirePanelAccessKey($panelId);
+    $resellerId = xtreamai_lineIdForService($params);
+
+    if (xtreamai_panelAccessDays($params) > 0) {
+        $stored = xtreamai_panelAccessStored(\WhmcsXtreamAI\ServiceStore::find($serviceId));
+        $paidAhead = $stored['known'] && ($stored['expires'] === null || $stored['expires'] > time());
+        $target = $stored['expires'];
+    } else {
+        $target = xtreamai_panelAccessTarget($params, $serviceId);
+        $paidAhead = $target === null || $target > time();
+    }
+
+    if (!$paidAhead) {
+        \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active');
+        \WhmcsXtreamAI\ServiceStore::recordAction(
+            $serviceId,
+            'Unsuspended: no paid period left, panel access not changed; it returns with the next payment'
+        );
+
+        return 'success';
+    }
+
+    $expiresAt = \WhmcsXtreamAI\PanelApi::setResellerBillingExpiry(
+        $panelId,
+        $resellerId,
+        $target,
+        'WHMCS unsuspension service #' . $serviceId
+    );
+
+    \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active', xtreamai_panelAccessStoredValue($expiresAt));
+    \WhmcsXtreamAI\ServiceStore::recordAction($serviceId, 'Unsuspended · ' . xtreamai_panelAccessLabel($expiresAt));
+
+    return 'success';
+}
+
 function xtreamai_SuspendAccount(array $params)
 {
     return xtreamai_execute($params, 'suspend', static function (array $params): string {
@@ -1621,6 +1918,9 @@ function xtreamai_SuspendAccount(array $params)
         if (xtreamai_accountType($params) !== 'reseller' && xtreamai_suspendAction($params) === 'none') {
             \WhmcsXtreamAI\ServiceStore::updateStatus((int) ($params['serviceid'] ?? 0), 'Suspended');
             return 'success';
+        }
+        if (xtreamai_panelAccessManaged($params)) {
+            return xtreamai_suspendPanelAccess($params);
         }
         $panelId = xtreamai_requirePanelId($params);
         $lineId = xtreamai_lineIdForService($params);
@@ -1645,6 +1945,9 @@ function xtreamai_UnsuspendAccount(array $params)
             \WhmcsXtreamAI\ServiceStore::updateStatus((int) ($params['serviceid'] ?? 0), 'Active');
             return 'success';
         }
+        if (xtreamai_panelAccessManaged($params)) {
+            return xtreamai_unsuspendPanelAccess($params);
+        }
         $panelId = xtreamai_requirePanelId($params);
         $lineId = xtreamai_lineIdForService($params);
         if (xtreamai_accountType($params) === 'reseller') {
@@ -1665,6 +1968,13 @@ function xtreamai_TerminateAccount(array $params)
             return 'success';
         }
         $panelId = xtreamai_requirePanelId($params);
+        if (xtreamai_panelAccessManaged($params)) {
+            xtreamai_requirePanelAccessKey($panelId);
+            $serviceId = (int) ($params['serviceid'] ?? 0);
+            xtreamai_closePanelAccess($panelId, xtreamai_lineIdForService($params), 'WHMCS termination service #' . $serviceId);
+            \WhmcsXtreamAI\ServiceStore::unlink($serviceId);
+            return 'success';
+        }
         $lineId = xtreamai_lineIdForService($params);
         if (xtreamai_accountType($params) === 'reseller') {
             \WhmcsXtreamAI\PanelApi::setResellerStatus($panelId, $lineId, false);
@@ -1685,6 +1995,10 @@ function xtreamai_Renew(array $params)
         $lineId = xtreamai_lineIdForService($params);
 
         if (xtreamai_accountType($params) === 'reseller') {
+            $managed = xtreamai_panelAccessManaged($params);
+            if ($managed) {
+                xtreamai_requirePanelAccessKey($panelId);
+            }
             $credits = xtreamai_resellerCredits($params);
             if ($credits > 0) {
                 if (\WhmcsXtreamAI\PanelApi::keyType($panelId) !== 'admin') {
@@ -1696,6 +2010,16 @@ function xtreamai_Renew(array $params)
                     $credits,
                     'WHMCS renewal service #' . $serviceId
                 );
+            }
+            if ($managed) {
+                $expiresAt = xtreamai_grantPanelAccess($params, $panelId, $lineId, $serviceId);
+                \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active', xtreamai_panelAccessStoredValue($expiresAt));
+                \WhmcsXtreamAI\ServiceStore::recordAction(
+                    $serviceId,
+                    'Renewed · ' . ($credits > 0 ? '+' . xtreamai_formatCredits($credits) . ' credits · ' : '')
+                    . xtreamai_panelAccessLabel($expiresAt)
+                );
+                return 'success';
             }
             \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Active');
             return 'success';
@@ -1820,7 +2144,14 @@ function xtreamai_ChangePassword(array $params)
 function xtreamai_AdminCustomButtonArray(array $params)
 {
     $type = xtreamai_accountType($params);
-    if ($type === 'reseller' || $type === 'topup') {
+    if ($type === 'reseller') {
+        $buttons = ['Link existing reseller' => 'link_existing_reseller'];
+        if (xtreamai_panelAccessManaged($params) && xtreamai_panelAccessDays($params) === 0) {
+            $buttons['Set panel access to next due date'] = 'sync_panel_access';
+        }
+        return $buttons;
+    }
+    if ($type === 'topup') {
         return [];
     }
     return [
@@ -1903,6 +2234,103 @@ function xtreamai_link_existing(array $params)
             $action .= ', expires ' . xtreamai_formatDate((string) $line['expires_at']);
         }
         \WhmcsXtreamAI\ServiceStore::recordAction($serviceId, $action);
+
+        return 'success';
+    });
+}
+
+function xtreamai_link_existing_reseller(array $params)
+{
+    return xtreamai_execute($params, 'link_existing_reseller', static function (array $params): string {
+        if (xtreamai_accountType($params) !== 'reseller') {
+            throw new \RuntimeException('Link existing reseller is only available for Sub-Reseller products.');
+        }
+
+        $serviceId = (int) ($params['serviceid'] ?? 0);
+        if ($serviceId < 1) {
+            throw new \RuntimeException('Invalid service id.');
+        }
+
+        $row = \WhmcsXtreamAI\ServiceStore::find($serviceId);
+        if ($row && !empty($row->panel_account_id)) {
+            throw new \RuntimeException(
+                'This service is already linked to reseller "' . (string) $row->username
+                . '" (id ' . (string) $row->panel_account_id . ').'
+            );
+        }
+
+        $username = trim((string) ($params['username'] ?? ''));
+        if ($username === '') {
+            throw new \RuntimeException('Type the panel username in the Username field of this service, save, then press Link existing reseller.');
+        }
+
+        $panelId = xtreamai_requirePanelId($params);
+        if (\WhmcsXtreamAI\PanelApi::keyType($panelId) !== 'admin') {
+            throw new \RuntimeException('Linking an existing reseller requires an admin panel key on this panel entry.');
+        }
+
+        $found = \WhmcsXtreamAI\PanelApi::findResellerByUsername($panelId, $username);
+        if ($found === null) {
+            throw new \RuntimeException('No reseller with username "' . $username . '" was found on this panel.');
+        }
+
+        $resellerId = (string) $found['id'];
+        $resellerUsername = (string) $found['username'];
+
+        $adminOwnerId = \WhmcsXtreamAI\PanelApi::adminOwnerMemberId($panelId);
+        if ((int) $found['member_group_id'] === 1
+            || ($adminOwnerId !== null && $resellerId === (string) $adminOwnerId)) {
+            throw new \RuntimeException('The username "' . $resellerUsername . '" belongs to a panel administrator and cannot be linked as a Sub-Reseller.');
+        }
+
+        $otherService = \WhmcsXtreamAI\ServiceStore::resellerServiceForAccount($panelId, $resellerId, $serviceId);
+        if ($otherService !== null) {
+            throw new \RuntimeException(
+                'The reseller "' . $resellerUsername . '" is already linked to WHMCS service #' . $otherService
+                . '. Terminate that service first, or link another account.'
+            );
+        }
+
+        \WhmcsXtreamAI\ServiceStore::link($serviceId, $panelId, $resellerId, $resellerUsername, 0);
+        \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, 'Linked');
+        \WhmcsXtreamAI\ServiceStore::recordAction(
+            $serviceId,
+            'Linked to existing reseller #' . $resellerId . ' (' . $resellerUsername . ')'
+        );
+
+        xtreamai_updateHostingCredentials($serviceId, $resellerUsername, '');
+        xtreamai_clearHostingPassword($serviceId);
+
+        return 'success';
+    });
+}
+
+function xtreamai_sync_panel_access(array $params)
+{
+    return xtreamai_execute($params, 'sync_panel_access', static function (array $params): string {
+        if (!xtreamai_panelAccessManaged($params) || xtreamai_panelAccessDays($params) !== 0) {
+            throw new \RuntimeException('Set panel access to next due date is only available for Sub-Reseller products with Panel access set to Managed and Panel access days set to 0.');
+        }
+
+        $serviceId = (int) ($params['serviceid'] ?? 0);
+        $panelId = xtreamai_requirePanelId($params);
+        xtreamai_requirePanelAccessKey($panelId);
+        $resellerId = xtreamai_lineIdForService($params);
+
+        $expiresAt = \WhmcsXtreamAI\PanelApi::setResellerBillingExpiry(
+            $panelId,
+            $resellerId,
+            xtreamai_panelAccessTarget($params, $serviceId),
+            'WHMCS next due date service #' . $serviceId
+        );
+
+        $row = \WhmcsXtreamAI\ServiceStore::find($serviceId);
+        $status = ($row && !empty($row->status)) ? (string) $row->status : 'Active';
+        \WhmcsXtreamAI\ServiceStore::updateStatus($serviceId, $status, xtreamai_panelAccessStoredValue($expiresAt));
+        \WhmcsXtreamAI\ServiceStore::recordAction(
+            $serviceId,
+            'Set from the next due date · ' . xtreamai_panelAccessLabel($expiresAt)
+        );
 
         return 'success';
     });
@@ -2228,6 +2656,14 @@ function xtreamai_AdminServicesTabFields(array $params)
             $expiryRaw = (string) $row->expires_at;
         }
         $expiry = $expiryRaw !== '' ? xtreamai_formatDate($expiryRaw) : '-';
+        if (xtreamai_accountType($params) === 'reseller') {
+            $storedAccess = xtreamai_panelAccessStored($row);
+            if ($storedAccess['known']) {
+                $expiry = $storedAccess['expires'] === null
+                    ? 'Never'
+                    : xtreamai_formatDate(gmdate('Y-m-d', $storedAccess['expires']));
+            }
+        }
 
         $nextDueRaw = xtreamai_serviceNextDueDate($serviceId);
         $nextDue = $nextDueRaw !== '' ? xtreamai_formatDate($nextDueRaw) : '-';
@@ -2273,6 +2709,23 @@ function xtreamai_AdminServicesTabFields(array $params)
             'Panel checked' => xtreamai_esc(xtreamai_panelCheckLabel($check, $row)),
             'Last module action' => xtreamai_esc(xtreamai_lastActionLabel($row)),
         ];
+
+        if (xtreamai_panelAccessManaged($params)) {
+            $access = '-';
+            if (!empty($row->panel_id) && !empty($row->panel_account_id)) {
+                try {
+                    $access = xtreamai_panelAccessState(
+                        \WhmcsXtreamAI\PanelApi::resellerBillingExpiry(
+                            (int) $row->panel_id,
+                            (string) $row->panel_account_id
+                        )
+                    );
+                } catch (\Throwable $e) {
+                    $access = '-';
+                }
+            }
+            $fields['Panel access'] = xtreamai_esc($access);
+        }
 
         if ($warnings !== []) {
             $fields['Warning'] = xtreamai_esc(implode(' ', $warnings));
