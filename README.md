@@ -117,7 +117,12 @@ account on the panel:
 
 - Panels: add, edit and remove panel connections; connection test for
   saved and unsaved credentials.
-- Dashboard: credits, panel health, counters and the update banner.
+- Dashboard: credits, panel health, active lines and active sub-resellers
+  sold through WHMCS, and the update banner.
+- Statistics view (module 1.16.0 and later): service status counts,
+  expiring services, three 12-month charts (new, renewals and ended
+  services), products, income per currency and a needs attention list.
+  See "Statistics" below.
 - Sub-Resellers view: list sub-resellers and their credits. With an admin
   key it shows every reseller of the panel and lets you adjust credits;
   with a reseller key holding `subresellers:read` it shows that
@@ -232,8 +237,9 @@ which parts of the module light up:
 | Sub-Reseller Suspend / Unsuspend / Terminate with **Panel access** `Managed` (module 1.15.0) | No (clear error, nothing is sent) | Yes |
 | Sub-Reseller Suspend / Unsuspend / Terminate with **Panel access** `Not managed` | No | Manual action on the panel (clear error, link kept) |
 | Link existing reseller (service tab button, module 1.15.0) | No (clear error, nothing is sent) | Yes |
-| Addon "Sub-Resellers" view and dashboard reseller counters | Own sub-resellers only, with `subresellers:read` (module 1.12.0, panel updated 2026-09-25 or later) | Yes, whole panel |
+| Addon "Sub-Resellers" view | Own sub-resellers only, with `subresellers:read` (module 1.12.0, panel updated 2026-09-25 or later) | Yes, whole panel |
 | Credits from the Sub-Resellers view | Transfer from the reseller's own balance, with `subresellers:credits` (module 1.13.0) | Adjustment (adds or removes credits) |
+| Dashboard active counters and Statistics (module 1.16.0) | Yes (counts come from WHMCS) | Yes (counts come from WHMCS) |
 
 Recommended scopes when creating the key on the panel:
 
@@ -570,7 +576,7 @@ hit the panel again:
 | **Panel** | The panel entry this service is linked to. |
 | **Panel line ID** / **Panel username** | The line id and username on the panel. |
 | **Line status** | `Active`, `Expired` (past its panel expiry), `Disabled` (switched off on the panel) or `Blocked by panel` (blocked by the panel administration). A panel block wins over the switch. Rows written by older releases (`Active`, `Suspended`) keep working. |
-| **Active connections** | How many connections the line has open right now. |
+| **Active connections** | How many connections the line has open right now. `-` means the panel could not tell, and `(updating)` means the count is still incomplete (module 1.16.0 and later). |
 | **Panel expiry** / **WHMCS next due date** | The two dates, side by side. |
 | **Panel checked** | The time of the last successful read and whether it was `live` or `cached`. When the read fails the field says `Panel check: failed (<reason>) · showing data from <time>` and the page keeps working with the data already stored. |
 | **Last module action** | The last action this module ran on the service and when, for example a renewal or a sync. |
@@ -942,12 +948,70 @@ Suspend and Unsuspend only change the WHMCS service state and Terminate only
 unlinks it, so the balance is never touched. Needs an admin key, like every
 Sub-Reseller feature.
 
+## Statistics
+
+The **Statistics** tab (module 1.16.0 and later) counts the Xtream AI
+services sold through WHMCS. It reads WHMCS tables only and never calls
+the panels, so it works even when a panel is unreachable. The universe is
+`tblhosting` joined to `tblproducts` where `p.servertype = 'xtreamai'`;
+the product account type comes from `LOWER(TRIM(p.configoption5))`:
+`reseller`, `topup`, anything else is a line. "Today" is the current
+WHMCS day.
+
+- **Summary cards and status**: Active services, Suspended, Overdue,
+  Due today, Due in 7 days (today < due date <= today + 7) and Due in 30 days
+  (today < due date <= today + 30, which includes the 7-day ones), plus
+  every status (Active, Suspended, Pending, Terminated, Cancelled and
+  Other) and active counts by type (lines, sub-resellers, top-ups).
+  Expiring counts only Active services with a valid next due date
+  (`1970-01-02` or later) and a billing cycle other than Free, Free
+  Account or One Time.
+- **12-month charts**: New services (registration date, excluding only
+  Pending and Fraud), Renewals (paid `Hosting` invoice items whose
+  invoice is not the original order invoice) and Ended services
+  (termination date of Terminated and Cancelled services). The current
+  month is marked "so far". When the WHMCS version has no
+  `tblhosting.termination_date` column, the Ended series says so instead
+  of showing zeros. Every chart has a **View as table** view with the
+  twelve months and the three series, and shows "No activity in the last
+  12 months" when all values are zero.
+- **Products**: the top 15 products by active services (ties by name),
+  with the remaining products summed as **Other products**: type, active,
+  suspended and income for the last 30 days and the last 12 months.
+- **Income**: paid invoice items of type `Hosting` and `PromoHosting`
+  grouped by product and currency (`tblclients.currency` to
+  `tblcurrencies.code`; no currency uses an empty code). Currencies are
+  never added together: each one is listed separately, such as
+  `120.00 USD · 80.00 EUR`, and each currency has its own totals card.
+  The note reads "Paid invoices, after promotions, before tax. Partial
+  refunds are not subtracted." Income is shown only when the admin can
+  `View Income Totals`; without that permission the amounts are not in
+  the page at all and it reads "Your admin role cannot view income."
+- **Needs attention**: Active lines and sub-resellers (never top-ups)
+  that have no linked panel account or have an empty panel account id,
+  and Active lines whose last known panel expiry date (`s.expires_at`,
+  UTC) is before today. Each list shows its real total and at most 25
+  rows, with a link to the WHMCS service.
+
+The data is cached in `mod_xtreamai_settings` under `stats_cache_v1` for
+600 seconds and only for the same day, while a partial report is kept
+for 120 seconds. Closed months are cached separately under
+`stats_closed_v1` and updated once a day. The **Refresh** button posts
+`action=refresh_statistics` with the WHMCS CSRF token and recalculates.
+A block that fails says "Not available right now" instead of showing a
+false zero. With no Xtream AI services the tab shows a simple empty
+message instead of zero cards. On phones the charts stack and the tables
+scroll inside their own container.
+
 ## Security notes
 
 - Panel API tokens are encrypted at rest with the WHMCS `encrypt()`
   helper and never rendered, logged, or included in error messages.
 - API tokens are never written to the module log.
 - Every admin POST action requires the WHMCS CSRF token.
+- Statistics income is painted only for admins with the WHMCS
+  `View Income Totals` permission; without it the amounts are not
+  written to the HTML.
 - All admin and client-area output is escaped
   (`htmlspecialchars` / `{$var|escape}`).
 - TLS verification is on by default per panel entry; disabling it shows
@@ -971,6 +1035,7 @@ modules/
       LineStatus.php          panel line status vocabulary
       PanelApi.php            facade over the panel API
       PanelHttpClient.php     lightweight API client
+      Stats.php               statistics, income and cache
       Updater.php             release check and in-app update
       PanelApiRequestException.php
 tests/
@@ -979,6 +1044,8 @@ tests/
   bulk-expiry.php             bulk expiry tests, no WHMCS required
   subresellers-view.php       Sub-Resellers view tests, no WHMCS required
   panel-access.php            reseller panel access API calls, no network
+  connections.php             active connections answers, no network
+  statistics.php              statistics, cache and permissions tests
 ```
 
 Run the tests with any PHP 7.2+ binary, from the repository root:
@@ -989,6 +1056,8 @@ php tests/updater.php
 php tests/bulk-expiry.php
 php tests/subresellers-view.php
 php tests/panel-access.php
+php tests/connections.php
+php tests/statistics.php
 ```
 
 Each runner declares the few WHMCS helpers it uses (`Capsule`,

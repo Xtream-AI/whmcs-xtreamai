@@ -9,7 +9,7 @@
 .xtai-client-row dt{flex:none;width:150px;font-weight:600;color:#374151;font-size:13px;margin:0}
 .xtai-client-row dd{flex:1;min-width:0;margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .xtai-client-value{font-weight:600;font-size:15px;word-break:break-all}
-.xtai-client-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f1f5f9;border:1px solid #e5e7eb;border-radius:6px;padding:5px 9px;font-size:14px;word-break:break-all}
+.xtai-client-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f1f5f9;border:1px solid #e5e7eb;border-radius:6px;padding:5px 9px;font-size:14px;color:#1f2937;word-break:break-all}
 .xtai-status-badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
 .xtai-status-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .xtai-status-badge--success{background:#ecfdf5;color:#166534}
@@ -18,14 +18,30 @@
 .xtai-copy-btn{margin-left:2px}
 .xtai-copy-btn.copied{background:#ecfdf5;border-color:#bbf7d0;color:#166534}
 .xtai-conn-table{margin:0}
+.xtai-conn-table th,.xtai-conn-table td{padding:12px 18px}
 .xtai-conn-table th{background:#f8fafc;border-bottom:2px solid #e5e7eb;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#6b7280;white-space:nowrap}
-.xtai-conn-table td{font-size:13.5px;color:#1f2937;vertical-align:middle;word-break:break-all}
+.xtai-conn-table td{font-size:13.5px;color:#1f2937;vertical-align:middle;overflow-wrap:anywhere}
 .xtai-conn-empty{padding:20px 18px;text-align:center;color:#6b7280;font-size:13.5px}
+.xtai-client-notready{margin:0;border:0;border-radius:0;font-size:14px}
+@media (max-width:575px){
+.xtai-client-row{display:block}
+.xtai-client-row dt{width:auto;margin-bottom:6px}
+.xtai-client-row dd{flex-wrap:nowrap}
+.xtai-client-row dd .btn{flex:none}
+.xtai-client-value{min-width:0}
+.xtai-client-code{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:normal}
+.xtai-conn-table,.xtai-conn-table tbody{display:block}
+.xtai-conn-table thead{display:none}
+.xtai-conn-table tr{display:flex;flex-wrap:wrap;gap:2px 12px;padding:12px 18px;border-top:1px solid #f1f5f9}
+.xtai-conn-table tr:first-child{border-top:0}
+.xtai-conn-table td{display:block;padding:0;border:0;color:#6b7280}
+.xtai-conn-table td:first-child{flex:0 0 100%;font-weight:600;color:#1f2937}
+}
 </style>
 {/literal}
 <div class="panel panel-default card mb-3 xtai-client-card">
     <div class="panel-heading card-header xtai-client-card__header">
-        <h3 class="panel-title card-title m-0">{if $account_type == 'topup'}Credit Top-up{else}IPTV Line Details{/if}</h3>
+        <h3 class="panel-title card-title m-0">{if $account_type == 'topup'}Credit Top-up{elseif $account_type == 'reseller'}Reseller Account{else}IPTV Line Details{/if}</h3>
         {if $status}
             <span class="xtai-status-badge" id="xtai-status-badge" data-status="{$status|escape}">{$status|escape}</span>
         {/if}
@@ -184,16 +200,18 @@
             </script>
             {/literal}
         {else}
-            <div class="alert alert-warning" style="margin-bottom:0;border-radius:0;">Your IPTV line is not ready yet. If you just ordered, wait for provisioning to finish or contact support.</div>
+            <div class="alert alert-warning xtai-client-notready">Your {if $account_type == 'line'}IPTV line{else}account{/if} is not ready yet. If you just ordered, wait for provisioning to finish or contact support.</div>
         {/if}
     </div>
 </div>
 
-{if $account_type == 'line'}
+{if $account_type == 'line' && $username}
 <div class="panel panel-default card mb-3 xtai-client-card">
     <div class="panel-heading card-header xtai-client-card__header">
         <h3 class="panel-title card-title m-0">Active Connections</h3>
+        {if $connections_state != 'unavailable'}
         <span class="xtai-status-badge xtai-status-badge--neutral">{$connections_count|escape}{if $max_connections} / {$max_connections|escape}{/if}</span>
+        {/if}
     </div>
     <div class="panel-body card-body" style="padding:0;">
         {if $connections}
@@ -219,6 +237,11 @@
                     </tbody>
                 </table>
             </div>
+            {if $connections_state == 'partial'}
+            <div class="xtai-conn-empty">The list is still updating. Reload this page in a minute to see all connections.</div>
+            {/if}
+        {elseif $connections_state == 'unavailable'}
+            <div class="xtai-conn-empty">Active connections are not available right now. Try again in a minute.</div>
         {else}
             <div class="xtai-conn-empty">No active connections right now</div>
         {/if}

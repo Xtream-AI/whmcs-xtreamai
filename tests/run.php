@@ -151,11 +151,18 @@ namespace WhmcsXtreamAI {
             return self::$getLineResult;
         }
 
+        public static $lineConnectionsError = '';
+
+        public static $lineConnectionsResult = array('items' => array(), 'complete' => true);
+
         public static function lineConnections($panelId, $lineId, $quick = false)
         {
             self::record('lineConnections', func_get_args());
+            if (self::$lineConnectionsError !== '') {
+                throw new \RuntimeException(self::$lineConnectionsError);
+            }
 
-            return array();
+            return self::$lineConnectionsResult;
         }
 
         public static function setLineEnabled($panelId, $lineId, $enabled)
@@ -4962,11 +4969,56 @@ namespace {
     same('a linked existing line succeeds', 'success', xtreamai_link_existing(baseParams()));
     same('a linked existing line stores the panel maximum', 2, storedMaxConnections());
 
+    $connection = array('content' => 'Demo News', 'ip' => '203.0.113.10', 'country' => 'US', 'elapsed_sec' => 90);
+    $connectionCases = array(
+        'complete with rows' => array('', array('items' => array($connection), 'complete' => true), 'ready', 1, 1, '1'),
+        'complete and empty' => array('', array('items' => array(), 'complete' => true), 'ready', 0, 0, '0'),
+        'partial with rows' => array('', array('items' => array($connection), 'complete' => false), 'partial', 1, 1, '1 (updating)'),
+        'partial and empty' => array('', array('items' => array(), 'complete' => false), 'unavailable', '-', 0, '-'),
+        'failed' => array('Live data is not available right now.', array('items' => array(), 'complete' => true), 'unavailable', '-', 0, '-'),
+    );
+    foreach ($connectionCases as $case => $expected) {
+        linkService(array('panel_checked_at' => date('Y-m-d H:i:s'), 'max_connections' => 3));
+        resetApi();
+        \WhmcsXtreamAI\PanelApi::$lineConnectionsError = $expected[0];
+        \WhmcsXtreamAI\PanelApi::$lineConnectionsResult = $expected[1];
+        $vars = clientAreaVars(baseParams());
+        same('connections ' . $case . ': state', $expected[2], isset($vars['connections_state']) ? $vars['connections_state'] : null);
+        same('connections ' . $case . ': badge', $expected[3], isset($vars['connections_count']) ? $vars['connections_count'] : null);
+        same('connections ' . $case . ': rows', $expected[4], count($vars['connections']));
+        $fields = xtreamai_AdminServicesTabFields(baseParams());
+        same('connections ' . $case . ': admin tab', $expected[5], $fields['Active connections']);
+    }
+    \WhmcsXtreamAI\PanelApi::$lineConnectionsError = '';
+    \WhmcsXtreamAI\PanelApi::$lineConnectionsResult = array('items' => array(), 'complete' => true);
+
     $template = (string) file_get_contents(__DIR__ . '/../modules/servers/xtreamai/templates/overview.tpl');
+    ok(
+        'an unavailable answer never says there are no connections',
+        strpos($template, "{elseif \$connections_state == 'unavailable'}") !== false
+            && strpos($template, "{elseif \$connections_state == 'unavailable'}") < strpos($template, 'No active connections right now')
+    );
     ok(
         'the badge adds the escaped maximum only when it is known',
         strpos($template, '{$connections_count|escape}{if $max_connections} / {$max_connections|escape}{/if}</span>') !== false
     );
+    ok(
+        'an unavailable answer shows no counter',
+        strpos($template, "{if \$connections_state != 'unavailable'}") !== false
+            && strpos($template, "{if \$connections_state != 'unavailable'}") < strpos($template, '{$connections_count|escape}')
+    );
+    ok(
+        'the connections card needs a provisioned line',
+        strpos($template, "{if \$account_type == 'line' && \$username}") !== false
+    );
+    ok(
+        'a reseller account has its own title',
+        strpos($template, "{elseif \$account_type == 'reseller'}Reseller Account{else}IPTV Line Details{/if}") !== false
+    );
+    foreach (array('addons', 'servers') as $type) {
+        $manifest = json_decode((string) file_get_contents(__DIR__ . '/../modules/' . $type . '/xtreamai/whmcs.json'), true);
+        same($type . ' manifest carries the module version', '1.16.0', isset($manifest['version']) ? $manifest['version'] : null);
+    }
     same(
         'the maximum appears once in the template',
         1,

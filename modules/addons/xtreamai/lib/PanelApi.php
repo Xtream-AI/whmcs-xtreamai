@@ -752,21 +752,32 @@ final class PanelApi
     public static function lineConnections(int $panelId, string $lineId, bool $quick = false): array
     {
         return self::withClient($panelId, static function (PanelHttpClient $client) use ($lineId): array {
-            $out = [];
-
-            $body = $client->request('GET', '/panel-api/v1/lines/' . (int) $lineId . '/connections');
-
-            foreach (self::items($body) as $connection) {
-                $out[] = [
-                    'content' => (string) self::value($connection, 'content_name', ''),
-                    'ip' => (string) self::value($connection, 'client_ip', ''),
-                    'country' => (string) self::value($connection, 'client_country', ''),
-                    'elapsed_sec' => (int) self::value($connection, 'elapsed_sec', 0),
-                ];
-            }
-
-            return $out;
+            return self::connectionsFromBody(
+                $client->request('GET', '/panel-api/v1/lines/' . (int) $lineId . '/connections')
+            );
         }, $quick);
+    }
+
+    public static function connectionsFromBody(array $body): array
+    {
+        if (!isset($body['items']) || !is_array($body['items'])) {
+            throw new \RuntimeException('The panel did not return the active connections.');
+        }
+
+        $items = [];
+        foreach ($body['items'] as $connection) {
+            $items[] = [
+                'content' => (string) self::value($connection, 'content_name', ''),
+                'ip' => (string) self::value($connection, 'client_ip', ''),
+                'country' => (string) self::value($connection, 'client_country', ''),
+                'elapsed_sec' => (int) self::value($connection, 'elapsed_sec', 0),
+            ];
+        }
+
+        return [
+            'items' => $items,
+            'complete' => !isset($body['live_state']) || $body['live_state'] === 'ready',
+        ];
     }
 
     

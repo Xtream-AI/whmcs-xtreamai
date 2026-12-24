@@ -2674,13 +2674,17 @@ function xtreamai_AdminServicesTabFields(array $params)
             && !empty($row->panel_account_id)
         ) {
             try {
-                $activeConnections = (string) count(
-                    \WhmcsXtreamAI\PanelApi::lineConnections(
-                        (int) $row->panel_id,
-                        (string) $row->panel_account_id,
-                        true
-                    )
+                $live = \WhmcsXtreamAI\PanelApi::lineConnections(
+                    (int) $row->panel_id,
+                    (string) $row->panel_account_id,
+                    true
                 );
+                $liveCount = count($live['items']);
+                if ($live['complete']) {
+                    $activeConnections = (string) $liveCount;
+                } elseif ($liveCount > 0) {
+                    $activeConnections = $liveCount . ' (updating)';
+                }
             } catch (\Throwable $e) {
                 $activeConnections = '-';
             }
@@ -2748,6 +2752,7 @@ function xtreamai_ClientArea(array $params)
     $credits = '';
     $connections = [];
     $connectionsCount = 0;
+    $connectionsState = 'ready';
     $maxConnections = '';
     $topupUsername = '';
     $topupCredits = '';
@@ -2832,11 +2837,15 @@ function xtreamai_ClientArea(array $params)
 
         if ($accountType === 'line' && $row && !empty($row->panel_id) && !empty($row->panel_account_id)) {
             try {
-                $connections = \WhmcsXtreamAI\PanelApi::lineConnections(
+                $live = \WhmcsXtreamAI\PanelApi::lineConnections(
                     (int) $row->panel_id,
                     (string) $row->panel_account_id,
                     true
                 );
+                $connections = $live['items'];
+                if (!$live['complete']) {
+                    $connectionsState = $connections === [] ? 'unavailable' : 'partial';
+                }
                 foreach ($connections as $index => $connection) {
                     $connections[$index]['duration'] = xtreamai_formatDuration(
                         (int) ($connection['elapsed_sec'] ?? 0)
@@ -2844,9 +2853,10 @@ function xtreamai_ClientArea(array $params)
                 }
             } catch (\Throwable $e) {
                 $connections = [];
+                $connectionsState = 'unavailable';
             }
         }
-        $connectionsCount = count($connections);
+        $connectionsCount = $connectionsState === 'unavailable' ? '-' : count($connections);
     } catch (\Throwable $e) {
 
     }
@@ -2869,6 +2879,7 @@ function xtreamai_ClientArea(array $params)
             'topup_credits' => $topupCredits,
             'connections' => $connections,
             'connections_count' => $connectionsCount,
+            'connections_state' => $connectionsState,
             'max_connections' => $maxConnections,
         ],
     ];

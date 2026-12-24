@@ -9,7 +9,7 @@ function xtreamai_config()
     return [
         'name'        => 'Xtream AI Panel',
         'description' => 'Provision and manage IPTV lines from Xtream AI panels.',
-        'version'     => '1.15.0',
+        'version'     => '1.16.0',
         'author'      => 'Xtream AI',
         'language'    => 'english',
 
@@ -85,6 +85,10 @@ function xtreamai_output($vars)
         xtreamai_ajax_bulk_token();
     }
 
+    if ($action === 'ajax_statistics') {
+        xtreamai_ajax_statistics($modulelink);
+    }
+
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!xtreamai_check_csrf()) {
             xtreamai_flash('error', 'Invalid security token. Please try again.');
@@ -96,7 +100,7 @@ function xtreamai_output($vars)
     $flash = xtreamai_consume_flash();
 
     $view = isset($_REQUEST['view']) ? (string) $_REQUEST['view'] : 'dashboard';
-    $allowedViews = ['dashboard', 'list', 'settings', 'logs', 'resellers', 'lines', 'catalog', 'bulk'];
+    $allowedViews = ['dashboard', 'statistics', 'list', 'settings', 'logs', 'resellers', 'lines', 'catalog', 'bulk'];
     if (!in_array($view, $allowedViews, true)) {
         $view = 'dashboard';
     }
@@ -126,11 +130,10 @@ function xtreamai_check_csrf()
         return false;
     }
     try {
-        check_token('WHMCS.admin.default');
+        return check_token('WHMCS.admin.default') !== false;
     } catch (\Throwable $e) {
         return false;
     }
-    return true;
 }
 
 function xtreamai_token_field()
@@ -193,6 +196,12 @@ function xtreamai_handle_action($action, $modulelink)
             case 'check_update':
                 $redirect .= '&view=dashboard';
                 xtreamai_check_update();
+                break;
+
+            case 'refresh_statistics':
+                $redirect .= '&view=statistics';
+                \WhmcsXtreamAI\Stats::report(date('Y-m-d'), true);
+                xtreamai_flash('success', 'Statistics refreshed.');
                 break;
 
             case 'self_update':
@@ -496,6 +505,44 @@ function xtreamai_ajax_bulk_token()
     }
 
     xtreamai_json(['ok' => true, 'token' => xtreamai_token_plain()]);
+}
+
+function xtreamai_ajax_statistics($modulelink)
+{
+    header('Content-Type: application/json; charset=utf-8');
+
+    if (!xtreamai_check_csrf()) {
+        xtreamai_json(['ok' => false, 'message' => 'Invalid security token.']);
+    }
+
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        xtreamai_json(['ok' => false, 'message' => 'This action requires a POST request.']);
+    }
+
+    $token = xtreamai_token_field();
+    $canViewIncome = xtreamai_can_view_income();
+    $force = ((string) ($_REQUEST['force'] ?? '0')) === '1';
+
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+
+    try {
+        $report = \WhmcsXtreamAI\Stats::report(date('Y-m-d'), $force);
+    } catch (\Throwable $e) {
+        xtreamai_json(['ok' => false, 'message' => 'Statistics could not be loaded.']);
+    }
+
+    if (!empty($report['busy'])) {
+        xtreamai_json(['ok' => false, 'busy' => true]);
+    }
+
+    $h = static function ($value) {
+        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    };
+
+    $html = xtreamai_statistics_content($report, $modulelink, $token, $h, $canViewIncome);
+    xtreamai_json(['ok' => true, 'html' => $html]);
 }
 
 function xtreamai_ajax_bulk_index()
@@ -1312,6 +1359,7 @@ function xtreamai_render($modulelink, $view, $flash, $editId, $panelId)
     $fAdminOwner = $h((string) ($form['admin_owner_member_id'] ?? ''));
 
     $dashboardActive = $view === 'dashboard' ? ' class="active"' : '';
+    $statisticsActive = $view === 'statistics' ? ' class="active"' : '';
     $listActive      = $view === 'list' ? ' class="active"' : '';
     $settingsActive  = $view === 'settings' ? ' class="active"' : '';
     $logsActive      = $view === 'logs' ? ' class="active"' : '';
@@ -1321,6 +1369,7 @@ function xtreamai_render($modulelink, $view, $flash, $editId, $panelId)
     $bulkActive      = $view === 'bulk' ? ' class="active"' : '';
 
     $linkDashboard  = $h($modulelink);
+    $linkStatistics = $h(xtreamai_link($modulelink, ['view' => 'statistics']));
     $linkList       = $h(xtreamai_link($modulelink, ['view' => 'list']));
     $linkSettings   = $h(xtreamai_link($modulelink, ['view' => 'settings']));
     $linkLogs       = $h(xtreamai_link($modulelink, ['view' => 'logs']));
@@ -1402,7 +1451,7 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
 .xtai-field input[type=text],.xtai-field input[type=password],.xtai-field input[type=number],.xtai-field select,.xtai-field textarea{font:inherit;font-size:14px;padding:9px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface);color:var(--xtai-text);transition:border-color .16s ease,box-shadow .16s ease;width:100%}
 .xtai-field input:focus,.xtai-field select:focus,.xtai-field textarea:focus{outline:none;border-color:var(--xtai-primary);box-shadow:var(--xtai-ring)}
 .xtai-field textarea{min-height:90px;resize:vertical}
-.xtai-field select{appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:34px}
+.xtai-field select{appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;background-size:16px 16px;padding-right:34px}
 .xtai-switch{display:inline-flex;align-items:center;gap:10px;cursor:pointer;font-weight:500;user-select:none}
 .xtai-switch input{position:absolute;opacity:0;width:1px;height:1px;overflow:hidden}
 .xtai-switch__track{position:relative;flex:none;width:40px;height:22px;background:#cbd5e1;border-radius:var(--xtai-radius-pill);transition:background .18s ease}
@@ -1452,8 +1501,10 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
 .xtai-empty p{margin:0;font-size:13.5px}
 .xtai-foot-note{color:var(--xtai-muted);font-size:12px;margin-top:14px}
 .xtai-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.xtai-field+.xtai-field--full{margin-top:16px}
+.xtai-form-grid>.xtai-field+.xtai-field--full{margin-top:0}
 .xtai-panel-switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--xtai-muted)}
-.xtai-panel-switch select{font:inherit;font-size:13px;padding:7px 32px 7px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface) url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E") no-repeat right 12px center;color:var(--xtai-text);appearance:none;-webkit-appearance:none;cursor:pointer;max-width:240px}
+.xtai-panel-switch select{font:inherit;font-size:13px;padding:7px 32px 7px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface) url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E") no-repeat right 12px center/16px 16px;color:var(--xtai-text);appearance:none;-webkit-appearance:none;cursor:pointer;max-width:240px}
 .xtai-credits{font-family:var(--xtai-mono);font-size:13px}
 .xtai-actions-inline{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
 .xtai-actions-inline input[type=number],.xtai-actions-inline input[type=text]{font:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--xtai-border-strong);border-radius:7px;background:var(--xtai-surface);color:var(--xtai-text)}
@@ -1475,7 +1526,7 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
 .xtai-catalog-grid .xtai-card{margin-bottom:0}
 .xtai-filter-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 18px;padding:12px 14px;background:var(--xtai-bg);border:1px solid var(--xtai-border);border-radius:var(--xtai-radius-sm)}
 .xtai-filter-bar input[type=text]{font:inherit;font-size:13.5px;padding:8px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface);color:var(--xtai-text);flex:1 1 180px;min-width:120px}
-.xtai-filter-bar select{font:inherit;font-size:13.5px;padding:8px 32px 8px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface) url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E") no-repeat right 12px center;color:var(--xtai-text);appearance:none;-webkit-appearance:none;cursor:pointer}
+.xtai-filter-bar select{font:inherit;font-size:13.5px;padding:8px 32px 8px 12px;border:1px solid var(--xtai-border-strong);border-radius:var(--xtai-radius-sm);background:var(--xtai-surface) url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22%3E%3Cpath%20fill=%22none%22%20stroke=%22%236b7280%22%20stroke-width=%222%22%20d=%22M4%206l4%204%204-4%22/%3E%3C/svg%3E") no-repeat right 12px center/16px 16px;color:var(--xtai-text);appearance:none;-webkit-appearance:none;cursor:pointer}
 .xtai-thumb{width:24px;height:24px;object-fit:contain;border:1px solid var(--xtai-border);border-radius:4px;background:var(--xtai-neutral-soft);display:inline-block;vertical-align:middle;line-height:24px;text-align:center;color:var(--xtai-muted);font-size:11px}
 .xtai-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--xtai-border)}
 .xtai-pagination__count{color:var(--xtai-muted);font-size:12.5px}
@@ -1499,23 +1550,67 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
 .xtai-update__notes{white-space:pre-wrap;word-break:break-word;font-family:var(--xtai-mono);font-size:12px;line-height:1.55;color:var(--xtai-text);background:var(--xtai-bg);border:1px solid var(--xtai-border);border-radius:var(--xtai-radius-sm);padding:10px 12px;margin:0 0 16px;max-height:220px;overflow:auto}
 .xtai-update__manual{margin:14px 0 0;padding:12px 14px;border:1px solid var(--xtai-border);border-radius:var(--xtai-radius-sm);background:var(--xtai-bg);font-size:12.5px;color:var(--xtai-muted)}
 .xtai-update__manual code{font-family:var(--xtai-mono);color:var(--xtai-text);word-break:break-all}
+.xtai-stats-grid--six{grid-template-columns:repeat(6,minmax(0,1fr))}
+.xtai-stats-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.xtai-stats-head h2{margin:0 0 4px;font-size:16px;font-weight:700}
+.xtai-stats-head .xtai-sub{margin:0}
+.xtai-unavailable{font-family:var(--xtai-font);font-size:12.5px;color:var(--xtai-muted);font-weight:600}
+.xtai-notice{margin:0;padding:12px 14px;border:1px solid var(--xtai-border);border-radius:var(--xtai-radius-sm);background:var(--xtai-bg);color:var(--xtai-muted);font-size:13px}
+.xtai-chart-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:20px}
+.xtai-chart-grid .xtai-chart{margin-bottom:0}
+.xtai-chart__head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:12px}
+.xtai-chart__head h3{margin:0;font-size:14px;font-weight:700}
+.xtai-chart__total{font-size:12px;color:var(--xtai-muted);white-space:nowrap}
+.xtai-chart__cols{display:flex;align-items:flex-end;height:150px;margin-bottom:8px}
+.xtai-chart__col{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;outline:none}
+.xtai-chart__col:focus-visible .xtai-chart__track{box-shadow:var(--xtai-ring);border-radius:4px}
+.xtai-chart__track{height:128px;padding:16px 2px 0;border-bottom:1px solid var(--xtai-border-strong);display:flex;align-items:flex-end;justify-content:center}
+.xtai-chart__bar-wrap{position:relative;width:100%;display:flex;align-items:flex-end;justify-content:center;min-height:0}
+.xtai-chart__bar{display:block;width:100%;max-width:24px;height:100%;border-radius:4px 4px 0 0;background:var(--xtai-primary)}
+.xtai-chart__value{position:absolute;left:50%;bottom:100%;transform:translateX(-50%);margin-bottom:3px;font-family:var(--xtai-mono);font-size:10px;font-weight:700;line-height:1;color:var(--xtai-text);white-space:nowrap}
+.xtai-chart__month{display:block;margin-top:6px;text-align:center;font-size:10px;line-height:1.2;color:var(--xtai-muted);overflow:hidden;white-space:nowrap}
+.xtai-chart__tip{display:none;position:absolute;left:50%;top:-6px;transform:translateX(-50%);z-index:3;padding:5px 8px;border:1px solid var(--xtai-border-strong);border-radius:6px;background:var(--xtai-surface);color:var(--xtai-text);font-size:11px;line-height:1.35;white-space:nowrap;box-shadow:var(--xtai-shadow);pointer-events:none}
+.xtai-chart__col:first-child .xtai-chart__tip{left:0;transform:none}
+.xtai-chart__col:last-child .xtai-chart__tip{left:auto;right:0;transform:none}
+.xtai-chart__col:hover .xtai-chart__tip,.xtai-chart__col:focus .xtai-chart__tip{display:block}
+.xtai-chart__zero{margin:0;padding:34px 8px;text-align:center;color:var(--xtai-muted);font-size:12.5px}
+.xtai-details{margin-top:0}
+.xtai-details summary{cursor:pointer;font-weight:600;font-size:13px;color:var(--xtai-text);padding:2px 0 10px}
+.xtai-details[open] summary{margin-bottom:4px}
+.xtai-details .xtai-table-wrap{margin-top:4px}
+.xtai-status-grid{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.xtai-attention-block{margin-top:18px}
+.xtai-attention-block:first-of-type{margin-top:0}
+.xtai-attention-title{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.xtai-attention-title h3{margin:0;font-size:14px;font-weight:700}
+.xtai-attention-total{font-size:12px;color:var(--xtai-muted);font-weight:600}
+.xtai-stats-table-wrap{max-width:100%;overflow-x:auto}
+.xtai-stats-table-wrap td{white-space:nowrap}
+.xtai-attention-block .xtai-table-wrap{max-height:300px}
 @media (max-width:900px){
 .xtai-wrap{padding:16px}
 .xtai-settings-grid{grid-template-columns:1fr}
 .xtai-form-grid{grid-template-columns:1fr}
 .xtai-head{flex-direction:column;align-items:flex-start}
-.xtai-nav{width:100%;overflow-x:auto}
+.xtai-nav{display:flex;flex-wrap:wrap;width:100%}
+.xtai-nav a{white-space:nowrap}
+.xtai-card-head{margin-bottom:16px}
 .xtai-stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.xtai-stats-grid--six{grid-template-columns:repeat(2,minmax(0,1fr))}
+.xtai-chart-grid{grid-template-columns:1fr}
 .xtai-quick-grid{grid-template-columns:1fr}
 .xtai-catalog-grid{grid-template-columns:1fr}
 }
 @media (max-width:560px){
 .xtai-stats-grid{grid-template-columns:1fr}
+.xtai-stats-grid--six{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.xtai-chart__col:nth-child(odd) .xtai-chart__month{visibility:hidden}
+.xtai-chart__tip{white-space:normal;min-width:96px}
 }
 </style>
 <div class="xtai-head">
 <div><h1>Xtream AI Panel</h1><small>Manage panels, connections and provisioning settings</small></div>
-<nav class="xtai-nav"><a href="' . $linkDashboard . '"' . $dashboardActive . '>Dashboard</a><a href="' . $linkList . '"' . $listActive . '>Panels</a><a href="' . $linkResellers . '"' . $resellersActive . '>Sub-Resellers</a><a href="' . $linkLines . '"' . $linesActive . '>Lines</a><a href="' . $linkBulk . '"' . $bulkActive . '>Bulk tools</a><a href="' . $linkCatalog . '"' . $catalogActive . '>Catalog</a><a href="' . $linkLogs . '"' . $logsActive . '>Module Logs</a><a href="' . $linkSettings . '"' . $settingsActive . '>General Settings</a></nav>
+<nav class="xtai-nav"><a href="' . $linkDashboard . '"' . $dashboardActive . '>Dashboard</a><a href="' . $linkStatistics . '"' . $statisticsActive . '>Statistics</a><a href="' . $linkList . '"' . $listActive . '>Panels</a><a href="' . $linkResellers . '"' . $resellersActive . '>Sub-Resellers</a><a href="' . $linkLines . '"' . $linesActive . '>Lines</a><a href="' . $linkBulk . '"' . $bulkActive . '>Bulk tools</a><a href="' . $linkCatalog . '"' . $catalogActive . '>Catalog</a><a href="' . $linkLogs . '"' . $logsActive . '>Module Logs</a><a href="' . $linkSettings . '"' . $settingsActive . '>General Settings</a></nav>
 </div>
 ' . $flashHtml;
 
@@ -1542,30 +1637,25 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
             }
         }
 
-        $resellersValue = '-';
-        if ($firstActiveId > 0) {
-            try {
-                $resellersPage = \WhmcsXtreamAI\PanelApi::resellersPage($firstActiveId);
-                $resellersValue = (string) count($resellersPage['items']);
-                if ($resellersPage['next_cursor'] !== null) {
-                    $resellersValue .= '+';
+        $activeLinesValue = '-';
+        $activeResellersValue = '-';
+        try {
+            $counts = \WhmcsXtreamAI\Stats::activeCounts(date('Y-m-d'));
+            if (is_array($counts)) {
+                if (isset($counts['lines'])) {
+                    $activeLinesValue = (string) (int) $counts['lines'];
+                } elseif (isset($counts['active']['lines'])) {
+                    $activeLinesValue = (string) (int) $counts['active']['lines'];
                 }
-            } catch (\Throwable $e) {
-                $resellersValue = '-';
-            }
-        }
-
-        $linesValue = '-';
-        if ($firstActiveId > 0) {
-            try {
-                $linesPage = \WhmcsXtreamAI\PanelApi::linesPage($firstActiveId);
-                $linesValue = (string) count($linesPage['items']);
-                if ($linesPage['next_cursor'] !== null) {
-                    $linesValue .= '+';
+                if (isset($counts['sub_resellers'])) {
+                    $activeResellersValue = (string) (int) $counts['sub_resellers'];
+                } elseif (isset($counts['active']['sub_resellers'])) {
+                    $activeResellersValue = (string) (int) $counts['active']['sub_resellers'];
                 }
-            } catch (\Throwable $e) {
-                $linesValue = '-';
             }
+        } catch (\Throwable $e) {
+            $activeLinesValue = '-';
+            $activeResellersValue = '-';
         }
 
         $panelsTotal = count($panels);
@@ -1575,13 +1665,25 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
                 $panelsOk++;
             }
         }
-        $panelsErr = $panelsTotal - $panelsOk;
+        $panelsUntested = 0;
+        foreach ($panels as $panel) {
+            if ((int) $panel->last_ok !== 1 && (string) ($panel->last_checked ?? '') === '') {
+                $panelsUntested++;
+            }
+        }
+        $panelsErr = $panelsTotal - $panelsOk - $panelsUntested;
+        $panelBadges = '';
+        foreach ([[$panelsOk, 'success', 'ok'], [$panelsErr, 'danger', 'error'], [$panelsUntested, 'neutral', 'not tested']] as $badge) {
+            if ($badge[0] > 0) {
+                $panelBadges .= '<span class="xtai-badge xtai-badge--' . $badge[1] . '">' . $badge[0] . ' ' . $badge[2] . '</span>';
+            }
+        }
 
         echo '<div class="xtai-stats-grid">'
             . '<div class="xtai-stat"><p class="xtai-stat__label">Credits</p><div class="xtai-stat__value">' . $h($creditsValue) . '</div><div class="xtai-stat__sub">First active panel</div></div>'
-            . '<div class="xtai-stat"><p class="xtai-stat__label">Panels</p><div class="xtai-stat__value">' . $panelsTotal . '</div><div class="xtai-stat__sub"><span class="xtai-badge xtai-badge--success">' . $panelsOk . ' ok</span><span class="xtai-badge xtai-badge--danger">' . $panelsErr . ' error</span></div></div>'
-            . '<div class="xtai-stat"><p class="xtai-stat__label">Sub-Resellers</p><div class="xtai-stat__value">' . $h($resellersValue) . '</div><div class="xtai-stat__sub">First active panel</div></div>'
-            . '<div class="xtai-stat"><p class="xtai-stat__label">Lines</p><div class="xtai-stat__value">' . $h($linesValue) . '</div><div class="xtai-stat__sub">First active panel</div></div>'
+            . '<div class="xtai-stat"><p class="xtai-stat__label">Panels</p><div class="xtai-stat__value">' . $panelsTotal . '</div><div class="xtai-stat__sub">' . $panelBadges . '</div></div>'
+            . '<div class="xtai-stat"><p class="xtai-stat__label">Active lines</p><div class="xtai-stat__value">' . $h($activeLinesValue) . '</div><div class="xtai-stat__sub">Sold through WHMCS</div></div>'
+            . '<div class="xtai-stat"><p class="xtai-stat__label">Active sub-resellers</p><div class="xtai-stat__value">' . $h($activeResellersValue) . '</div><div class="xtai-stat__sub">Sold through WHMCS</div></div>'
             . '</div>';
 
         echo '<section class="xtai-card"><h2>Panels status</h2><p class="xtai-sub">Health of each connected panel.</p>';
@@ -1621,12 +1723,15 @@ font-family:var(--xtai-font);font-size:14px;line-height:1.55;color:var(--xtai-te
         echo '<section class="xtai-card"><h2>Quick links</h2><p class="xtai-sub">Jump to the most used sections.</p>'
             . '<div class="xtai-quick-grid">'
             . '<a class="xtai-quick" href="' . $linkList . '"><span class="xtai-quick__title">Panels</span><span class="xtai-quick__desc">Manage connected panels</span></a>'
+            . '<a class="xtai-quick" href="' . $linkStatistics . '"><span class="xtai-quick__title">Statistics</span><span class="xtai-quick__desc">Services, renewals and income</span></a>'
             . '<a class="xtai-quick" href="' . $linkResellers . '"><span class="xtai-quick__title">Sub-Resellers</span><span class="xtai-quick__desc">Manage sub-resellers and credits</span></a>'
             . '<a class="xtai-quick" href="' . $linkLines . '"><span class="xtai-quick__title">Lines</span><span class="xtai-quick__desc">Browse and filter lines</span></a>'
             . '<a class="xtai-quick" href="' . $linkCatalog . '"><span class="xtai-quick__title">Catalog</span><span class="xtai-quick__desc">Live streams and VOD</span></a>'
             . '<a class="xtai-quick" href="' . $linkLogs . '"><span class="xtai-quick__title">Module Logs</span><span class="xtai-quick__desc">Recent API activity</span></a>'
             . '<a class="xtai-quick" href="' . $linkSettings . '"><span class="xtai-quick__title">General Settings</span><span class="xtai-quick__desc">Credential generation settings</span></a>'
             . '</div></section>';
+    } elseif ($view === 'statistics') {
+        echo xtreamai_statistics_view($modulelink, $token, $h);
     } elseif ($view === 'settings') {
         $cred = [
             'username_auto'   => '1',
@@ -3109,6 +3214,542 @@ if(f){f.style.transition="opacity .18s ease";f.style.opacity="0";setTimeout(func
 })();
 </script>
 </div>';
+}
+
+function xtreamai_can_view_income()
+{
+    if (!function_exists('checkPermission')) {
+        return false;
+    }
+    try {
+        return (bool) checkPermission('View Income Totals', true);
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
+function xtreamai_statistics_type_label($type)
+{
+    if ($type === 'reseller') {
+        return 'Sub-Reseller';
+    }
+    if ($type === 'topup') {
+        return 'Credit top-up';
+    }
+    if ($type === 'other') {
+        return 'Other';
+    }
+
+    return 'Line';
+}
+
+function xtreamai_statistics_money_list(array $byCurrency, $field, callable $h)
+{
+    $parts = array();
+    foreach ($byCurrency as $code => $values) {
+        $amount = isset($values[$field]) ? (float) $values[$field] : 0.0;
+        $text = number_format($amount, 2, '.', ',');
+        if ((string) $code !== '') {
+            $text .= ' ' . (string) $code;
+        }
+        $parts[] = $h($text);
+    }
+
+    if (count($parts) === 0) {
+        return $h('0.00');
+    }
+
+    return implode(' &middot; ', $parts);
+}
+
+function xtreamai_statistics_chart($title, array $months, $series, $supported, callable $h)
+{
+    $html = '<section class="xtai-card xtai-chart"><div class="xtai-chart__head"><h3>' . $h($title) . '</h3>';
+    if ($series === null) {
+        $html .= '</div>';
+        if (!$supported) {
+            $html .= '<p class="xtai-chart__zero">This version of WHMCS does not store termination dates.</p>';
+        } else {
+            $html .= '<p class="xtai-chart__zero">Not available right now</p>';
+        }
+
+        return $html . '</section>';
+    }
+
+    $total = 0;
+    $max = 0;
+    $maxIndex = -1;
+    foreach ($series as $index => $raw) {
+        $value = (int) $raw;
+        $total += $value;
+        if ($value > $max) {
+            $max = $value;
+            $maxIndex = (int) $index;
+        }
+    }
+    $html .= '<span class="xtai-chart__total">' . $h('12-month total: ' . number_format($total)) . '</span></div>';
+
+    if ($max <= 0) {
+        return $html . '<p class="xtai-chart__zero">No activity in the last 12 months</p></section>';
+    }
+
+    $current = count($months) - 1;
+    $html .= '<div class="xtai-chart__cols">';
+    foreach ($months as $index => $month) {
+        $value = isset($series[$index]) ? (int) $series[$index] : 0;
+        $timestamp = strtotime($month . '-01 00:00:00');
+        $full = date('F Y', $timestamp);
+        $short = date('M', $timestamp);
+        $suffix = (int) $index === $current ? ' (so far)' : '';
+        $tip = $full . $suffix . ': ' . number_format($value);
+        $showValue = $value > 0 && ((int) $index === $maxIndex || (int) $index === $current);
+        $percent = round(($value / $max) * 100, 2);
+
+        $html .= '<div class="xtai-chart__col" tabindex="0" aria-label="' . $h($tip) . '">';
+        $html .= '<div class="xtai-chart__track">';
+        if ($value > 0) {
+            $style = 'height:' . $percent . '%;min-height:2px';
+            $html .= '<div class="xtai-chart__bar-wrap" style="' . $h($style) . '">';
+            if ($showValue) {
+                $html .= '<span class="xtai-chart__value">' . $h(number_format($value)) . '</span>';
+            }
+            $html .= '<span class="xtai-chart__bar"></span></div>';
+        }
+        $html .= '</div><span class="xtai-chart__month">' . $h($short) . '</span>';
+        $html .= '<span class="xtai-chart__tip" role="tooltip">' . $h($tip) . '</span></div>';
+    }
+    $html .= '</div><p class="xtai-help">' . $h('The last bar is the current month so far.') . '</p></section>';
+
+    return $html;
+}
+
+function xtreamai_statistics_details_table(array $months, $new, $renewals, $ended, $endedSupported, callable $h)
+{
+    $html = '<section class="xtai-card"><details class="xtai-details"><summary>View as table</summary>';
+    $html .= '<div class="xtai-table-wrap xtai-stats-table-wrap"><table class="xtai-table">';
+    $html .= '<thead><tr><th>Month</th><th>New services</th><th>Renewals</th><th>Ended services</th></tr></thead><tbody>';
+    $last = count($months) - 1;
+    foreach ($months as $index => $month) {
+        $timestamp = strtotime($month . '-01 00:00:00');
+        $label = date('F Y', $timestamp) . ((int) $index === $last ? ' (so far)' : '');
+        $html .= '<tr><td>' . $h($label) . '</td>';
+        foreach (array($new, $renewals, $ended) as $seriesIndex => $series) {
+            if ($series === null) {
+                if ($seriesIndex === 2 && !$endedSupported) {
+                    $cell = $h('Not stored');
+                } else {
+                    $cell = '<span class="xtai-unavailable">' . $h('Not available right now') . '</span>';
+                }
+            } else {
+                $cell = $h((string) (isset($series[$index]) ? (int) $series[$index] : 0));
+            }
+            $html .= '<td>' . $cell . '</td>';
+        }
+        $html .= '</tr>';
+    }
+    $html .= '</tbody></table></div></details></section>';
+
+    return $html;
+}
+
+function xtreamai_statistics_attention_list($title, $subtitle, $data, $dateLabel, callable $h)
+{
+    $html = '<div class="xtai-attention-block"><div class="xtai-attention-title"><div><h3>' . $h($title) . '</h3>';
+    if ($subtitle !== '') {
+        $html .= '<p class="xtai-help">' . $h($subtitle) . '</p>';
+    }
+    $html .= '</div>';
+    if (!is_array($data)) {
+        return $html . '<span class="xtai-unavailable">' . $h('Not available right now') . '</span></div></div>';
+    }
+    $total = isset($data['total']) ? (int) $data['total'] : 0;
+    $rows = isset($data['rows']) && is_array($data['rows']) ? $data['rows'] : array();
+    $html .= '<span class="xtai-attention-total">' . $h('Total: ' . number_format($total)) . '</span></div>';
+    if (count($rows) === 0) {
+        return $html . '<p class="xtai-help">No services need attention.</p></div>';
+    }
+    $html .= '<div class="xtai-table-wrap xtai-stats-table-wrap"><table class="xtai-table">';
+    $html .= '<thead><tr><th>Service</th><th>Product</th><th>Username</th><th>' . $h($dateLabel) . '</th></tr></thead><tbody>';
+    foreach ($rows as $row) {
+        $serviceId = isset($row['service_id']) ? (int) $row['service_id'] : 0;
+        $userId = isset($row['user_id']) ? (int) $row['user_id'] : 0;
+        $href = 'clientsservices.php?userid=' . $userId . '&id=' . $serviceId;
+        $html .= '<tr><td><a href="' . $h($href) . '">' . $h('#' . $serviceId) . '</a></td>';
+        $html .= '<td>' . $h(isset($row['product_name']) ? $row['product_name'] : '') . '</td>';
+        $html .= '<td>' . $h(isset($row['username']) ? $row['username'] : '') . '</td>';
+        $html .= '<td>' . $h(isset($row['date']) ? $row['date'] : '') . '</td></tr>';
+    }
+    $html .= '</tbody></table></div></div>';
+
+    return $html;
+}
+
+function xtreamai_statistics_skeleton($modulelink, $token, callable $h)
+{
+    $link = $h(xtreamai_link($modulelink, array('view' => 'statistics')));
+    $html = '<div class="xtai-stats-head"><div><h2>Statistics</h2>';
+    $html .= '<p class="xtai-sub">' . $h('Calculating…') . '</p>';
+    $html .= '<p class="xtai-help">' . $h('Past months are updated once a day.') . '</p>';
+    $html .= '</div><form method="post" action="' . $link . '" class="xtai-inline-form" data-xtai-stats-refresh="1">' . $token;
+    $html .= '<input type="hidden" name="action" value="refresh_statistics">';
+    $html .= '<input type="hidden" name="view" value="statistics">';
+    $html .= '<button type="submit" class="xtai-btn xtai-btn--sm xtai-btn--primary">Refresh</button></form></div>';
+    $html .= '<div class="xtai-card"><p class="xtai-help">' . $h('Calculating…') . '</p></div>';
+
+    return $html;
+}
+
+function xtreamai_statistics_content(array $report, $modulelink, $token, callable $h, $canViewIncome = null)
+{
+    $link = $h(xtreamai_link($modulelink, array('view' => 'statistics')));
+    $unavailable = '<span class="xtai-unavailable">' . $h('Not available right now') . '</span>';
+    $html = '<div class="xtai-stats-head"><div><h2>Statistics</h2>';
+    if (is_array($report) && isset($report['at'])) {
+        $html .= '<p class="xtai-sub">' . $h('Updated ' . date('H:i', (int) $report['at'])) . '</p>';
+    }
+    $html .= '<p class="xtai-help">' . $h('Past months are updated once a day.') . '</p>';
+    $html .= '</div><form method="post" action="' . $link . '" class="xtai-inline-form" data-xtai-stats-refresh="1">' . $token;
+    $html .= '<input type="hidden" name="action" value="refresh_statistics">';
+    $html .= '<input type="hidden" name="view" value="statistics">';
+    $html .= '<button type="submit" class="xtai-btn xtai-btn--sm xtai-btn--primary">Refresh</button></form></div>';
+
+    if (!is_array($report)) {
+        return $html . '<div class="xtai-card"><p class="xtai-unavailable">' . $h('Not available right now') . '</p></div>';
+    }
+    if (!empty($report['empty'])) {
+        return $html . '<div class="xtai-card"><div class="xtai-empty"><span class="xtai-empty__icon" aria-hidden="true">&#128202;</span><p class="xtai-empty__title">No Xtream AI services yet</p><p>Statistics will appear once you have Xtream AI services in WHMCS.</p></div></div>';
+    }
+
+    $errors = isset($report['errors']) && is_array($report['errors']) ? $report['errors'] : array();
+    $services = isset($report['services']) && is_array($report['services']) ? $report['services'] : null;
+    $expiring = isset($report['expiring']) && is_array($report['expiring']) ? $report['expiring'] : null;
+    $monthly = isset($report['monthly']) && is_array($report['monthly']) ? $report['monthly'] : array();
+    $months = isset($monthly['months']) && is_array($monthly['months']) ? $monthly['months'] : array();
+    $newSeries = isset($monthly['new']) ? $monthly['new'] : null;
+    $renewalSeries = isset($monthly['renewals']) ? $monthly['renewals'] : null;
+    $endedSeries = isset($monthly['ended']) ? $monthly['ended'] : null;
+    $endedSupported = isset($monthly['ended_supported']) ? (bool) $monthly['ended_supported'] : true;
+    if (in_array('new', $errors, true)) {
+        $newSeries = null;
+    }
+    if (in_array('renewals', $errors, true)) {
+        $renewalSeries = null;
+    }
+    if (in_array('ended', $errors, true)) {
+        $endedSeries = null;
+    }
+
+    $card = static function ($label, $value, $sub = '') use ($h, $unavailable) {
+        $valueHtml = $value === null ? $unavailable : $h((string) $value);
+        $subHtml = $sub === '' ? '' : '<div class="xtai-stat__sub">' . $h($sub) . '</div>';
+
+        return '<div class="xtai-stat"><p class="xtai-stat__label">' . $h($label) . '</p><div class="xtai-stat__value">' . (is_int($value) ? $h(number_format($value)) : $valueHtml) . '</div>' . $subHtml . '</div>';
+    };
+
+    $activeValue = $services !== null && isset($services['status']['Active']) ? (int) $services['status']['Active'] : null;
+    $suspendedValue = $services !== null && isset($services['status']['Suspended']) ? (int) $services['status']['Suspended'] : null;
+    $overdueValue = $expiring !== null && isset($expiring['overdue']) ? (int) $expiring['overdue'] : null;
+    $todayValue = $expiring !== null && isset($expiring['today']) ? (int) $expiring['today'] : null;
+    $next7Value = $expiring !== null && isset($expiring['next7']) ? (int) $expiring['next7'] : null;
+    $next30Value = $expiring !== null && isset($expiring['next30']) ? (int) $expiring['next30'] : null;
+
+    $html .= '<div class="xtai-stats-grid xtai-stats-grid--six">';
+    $html .= $card('Active services', $activeValue);
+    $html .= $card('Suspended', $suspendedValue);
+    $html .= $card('Overdue', $overdueValue, 'Active, past the due date');
+    $html .= $card('Due today', $todayValue);
+    $html .= $card('Due in 7 days', $next7Value);
+    $html .= $card('Due in 30 days', $next30Value, 'Includes the next 7 days');
+    $html .= '</div>';
+
+    if ($services === null) {
+        $html .= '<section class="xtai-card"><h2>Services by status</h2><p class="xtai-unavailable">' . $h('Not available right now') . '</p></section>';
+    } else {
+        $statusHtml = '';
+        $statusLabels = array(
+            'Active' => 'Active',
+            'Suspended' => 'Suspended',
+            'Pending' => 'Pending',
+            'Terminated' => 'Terminated',
+            'Cancelled' => 'Cancelled',
+            'Other' => 'Other',
+        );
+        foreach ($statusLabels as $key => $label) {
+            $count = isset($services['status'][$key]) ? (int) $services['status'][$key] : 0;
+            $statusHtml .= '<span class="xtai-badge xtai-badge--neutral">' . $h($label) . ': ' . $h(number_format($count)) . '</span>';
+        }
+        $activeLines = isset($services['active']['lines']) ? (int) $services['active']['lines'] : 0;
+        $activeResellers = isset($services['active']['sub_resellers']) ? (int) $services['active']['sub_resellers'] : 0;
+        $activeTopups = isset($services['active']['top_ups']) ? (int) $services['active']['top_ups'] : 0;
+        $html .= '<section class="xtai-card"><h2>Services by status</h2><p class="xtai-sub">All Xtream AI services sold through WHMCS.</p>';
+        $html .= '<div class="xtai-status-grid">' . $statusHtml . '</div>';
+        $html .= '<p class="xtai-help">Active by type: ' . $h(number_format($activeLines)) . ' lines &middot; ' . $h(number_format($activeResellers)) . ' sub-resellers &middot; ' . $h(number_format($activeTopups)) . ' top-ups</p></section>';
+    }
+
+    $html .= '<div class="xtai-chart-grid">';
+    $html .= xtreamai_statistics_chart('New services', $months, $newSeries, true, $h);
+    $html .= xtreamai_statistics_chart('Renewals', $months, $renewalSeries, true, $h);
+    $html .= xtreamai_statistics_chart('Ended services', $months, $endedSeries, $endedSupported, $h);
+    $html .= '</div>';
+    $html .= xtreamai_statistics_details_table($months, $newSeries, $renewalSeries, $endedSeries, $endedSupported, $h);
+
+    $products = isset($report['products']) && is_array($report['products']) ? $report['products'] : null;
+    $income = isset($report['income']) && is_array($report['income']) ? $report['income'] : null;
+    if ($canViewIncome === null) {
+        $canViewIncome = xtreamai_can_view_income();
+    }
+
+    $html .= '<section class="xtai-card"><h2>Products</h2><p class="xtai-sub">Top 15 products by active services.</p>';
+    if ($products === null) {
+        $html .= '<p class="xtai-unavailable">' . $h('Not available right now') . '</p></section>';
+    } else {
+        $topIds = array();
+        $productRows = isset($products['rows']) && is_array($products['rows']) ? $products['rows'] : array();
+        foreach ($productRows as $productRow) {
+            $topIds[(int) $productRow['product_id']] = true;
+        }
+        $byProduct = $income !== null && isset($income['by_product']) && is_array($income['by_product'])
+            ? $income['by_product']
+            : array();
+        $otherIncome = array();
+        if ($income !== null) {
+            foreach ($byProduct as $productId => $currencies) {
+                if (isset($topIds[(int) $productId]) || !is_array($currencies)) {
+                    continue;
+                }
+                foreach ($currencies as $code => $values) {
+                    if (!isset($otherIncome[$code])) {
+                        $otherIncome[$code] = array('thirty' => 0.0, 'twelve' => 0.0);
+                    }
+                    $otherIncome[$code]['thirty'] = round($otherIncome[$code]['thirty'] + (float) $values['thirty'], 2);
+                    $otherIncome[$code]['twelve'] = round($otherIncome[$code]['twelve'] + (float) $values['twelve'], 2);
+                }
+            }
+        }
+        $html .= '<div class="xtai-table-wrap xtai-stats-table-wrap"><table class="xtai-table"><thead><tr>';
+        $html .= '<th>Product</th><th>Type</th><th>Active</th><th>Suspended</th>';
+        if ($canViewIncome) {
+            $html .= '<th>Income 30 days</th><th>Income 12 months</th>';
+        }
+        $html .= '</tr></thead><tbody>';
+        foreach ($productRows as $productRow) {
+            $productId = (int) $productRow['product_id'];
+            $html .= '<tr><td><strong>' . $h($productRow['name']) . '</strong></td>';
+            $html .= '<td>' . $h(xtreamai_statistics_type_label($productRow['type'])) . '</td>';
+            $html .= '<td>' . $h(number_format((int) $productRow['active'])) . '</td>';
+            $html .= '<td>' . $h(number_format((int) $productRow['suspended'])) . '</td>';
+            if ($canViewIncome) {
+                if ($income === null) {
+                    $html .= '<td colspan="2">' . $unavailable . '</td>';
+                } else {
+                    $productIncome = isset($byProduct[$productId]) && is_array($byProduct[$productId]) ? $byProduct[$productId] : array();
+                    $html .= '<td>' . xtreamai_statistics_money_list($productIncome, 'thirty', $h) . '</td>';
+                    $html .= '<td>' . xtreamai_statistics_money_list($productIncome, 'twelve', $h) . '</td>';
+                }
+            }
+            $html .= '</tr>';
+        }
+        $other = isset($products['other']) && is_array($products['other']) ? $products['other'] : null;
+        if ($other !== null) {
+            $html .= '<tr><td><strong>' . $h($other['name']) . '</strong></td>';
+            $html .= '<td>' . $h(xtreamai_statistics_type_label($other['type'])) . '</td>';
+            $html .= '<td>' . $h((string) (int) $other['active']) . '</td>';
+            $html .= '<td>' . $h((string) (int) $other['suspended']) . '</td>';
+            if ($canViewIncome) {
+                if ($income === null) {
+                    $html .= '<td colspan="2">' . $unavailable . '</td>';
+                } else {
+                    $html .= '<td>' . xtreamai_statistics_money_list($otherIncome, 'thirty', $h) . '</td>';
+                    $html .= '<td>' . xtreamai_statistics_money_list($otherIncome, 'twelve', $h) . '</td>';
+                }
+            }
+            $html .= '</tr>';
+        }
+        $html .= '</tbody></table></div></section>';
+    }
+
+    $html .= '<section class="xtai-card"><h2>Income</h2><p class="xtai-sub">Each currency is counted separately.</p>';
+    if (!$canViewIncome) {
+        $html .= '<p class="xtai-notice">' . $h('Your admin role cannot view income.') . '</p>';
+    } elseif ($income === null) {
+        $html .= '<p class="xtai-unavailable">' . $h('Not available right now') . '</p>';
+    } else {
+        $currencies = isset($income['currencies']) && is_array($income['currencies']) ? $income['currencies'] : array();
+        if (count($currencies) === 0) {
+            $html .= '<p class="xtai-help">No paid invoices in this period.</p>';
+        } else {
+            $html .= '<div class="xtai-stats-grid">';
+            foreach ($currencies as $code => $values) {
+                $codeText = (string) $code;
+                $label = 'Last 12 months' . ($codeText === '' ? '' : ' (' . $codeText . ')');
+                $twelve = number_format((float) $values['twelve'], 2, '.', ',') . ($codeText === '' ? '' : ' ' . $codeText);
+                $thirty = number_format((float) $values['thirty'], 2, '.', ',') . ($codeText === '' ? '' : ' ' . $codeText);
+                $html .= '<div class="xtai-stat"><p class="xtai-stat__label">' . $h($label) . '</p>';
+                $html .= '<div class="xtai-stat__value">' . $h($twelve) . '</div>';
+                $html .= '<div class="xtai-stat__sub">' . $h('Last 30 days: ' . $thirty) . '</div></div>';
+            }
+            $html .= '</div>';
+        }
+        $html .= '<p class="xtai-foot-note">' . $h('Paid invoices, after promotions, before tax. Partial refunds are not subtracted.') . '</p>';
+    }
+    $html .= '</section>';
+
+    $attention = isset($report['attention']) && is_array($report['attention']) ? $report['attention'] : array();
+    $missing = isset($attention['missing']) ? $attention['missing'] : null;
+    $expired = isset($attention['expired']) ? $attention['expired'] : null;
+    $html .= '<section class="xtai-card"><h2>Needs attention</h2><p class="xtai-sub">Active services that need a check.</p>';
+    $html .= xtreamai_statistics_attention_list('Active in WHMCS without a linked panel account', '', $missing, 'Date', $h);
+    $html .= xtreamai_statistics_attention_list('Active in WHMCS but expired on the panel', 'Last known date from the panel.', $expired, 'Last known date', $h);
+    $html .= '</section>';
+
+    return $html;
+}
+
+function xtreamai_statistics_view($modulelink = 'addonmodules.php?module=xtreamai', $token = '', $h = null)
+{
+    if (!is_callable($h)) {
+        $h = static function ($value) {
+            return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        };
+    }
+
+    $state = array('state' => 'none', 'report' => null);
+    try {
+        $state = \WhmcsXtreamAI\Stats::viewState(date('Y-m-d'));
+    } catch (\Throwable $e) {
+        $state = array('state' => 'none', 'report' => null);
+    }
+
+    $ajaxUrl = $h(xtreamai_link($modulelink, array('action' => 'ajax_statistics')));
+    $autoload = $state['state'] === 'fresh' ? '0' : '1';
+    $html = '<div id="xtai-stats-root" data-ajax-url="' . $ajaxUrl . '" data-autoload="' . $autoload . '">';
+    if (($state['state'] === 'fresh' || $state['state'] === 'stale') && is_array($state['report'])) {
+        $canViewIncome = xtreamai_can_view_income();
+        $html .= xtreamai_statistics_content($state['report'], $modulelink, $token, $h, $canViewIncome);
+    } else {
+        $html .= xtreamai_statistics_skeleton($modulelink, $token, $h);
+    }
+    $html .= '</div>';
+
+    $script = <<<'JS'
+<script>
+(function () {
+    var root = document.getElementById("xtai-stats-root");
+    if (!root) {
+        return;
+    }
+    var ajaxUrl = root.getAttribute("data-ajax-url") || "";
+    var token = "";
+    var attempts = 0;
+    var pending = null;
+    var lastForce = false;
+
+    function readToken() {
+        var input = root.querySelector('input[name="token"]');
+        if (input && input.value) {
+            return input.value;
+        }
+        return token;
+    }
+
+    function showFailure() {
+        root.innerHTML = '<div class="xtai-card"><p class="xtai-unavailable">Statistics could not be loaded.</p><button type="button" class="xtai-btn xtai-btn--sm" data-xtai-stats-retry="1">Try again</button></div>';
+    }
+
+    function load(force) {
+        lastForce = !!force;
+        token = readToken();
+        if (pending) {
+            try { pending.abort(); } catch (e) {}
+            pending = null;
+        }
+        var xhr = new XMLHttpRequest();
+        pending = xhr;
+        var settled = false;
+        var timer = setTimeout(function () {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            try { xhr.abort(); } catch (e) {}
+            pending = null;
+            attempts = 0;
+            showFailure();
+        }, 60000);
+        xhr.open("POST", ajaxUrl, true);
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4 || settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            pending = null;
+            var data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+            if (!data) {
+                attempts = 0;
+                showFailure();
+                return;
+            }
+            if (data.ok && typeof data.html === "string") {
+                attempts = 0;
+                root.innerHTML = data.html;
+                token = readToken();
+                return;
+            }
+            if (data.busy && attempts < 20) {
+                attempts++;
+                setTimeout(function () { load(lastForce); }, 3000);
+                return;
+            }
+            attempts = 0;
+            showFailure();
+        };
+        xhr.onerror = function () {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            pending = null;
+            attempts = 0;
+            showFailure();
+        };
+        var body = "action=ajax_statistics&token=" + encodeURIComponent(token) + (force ? "&force=1" : "");
+        xhr.send(body);
+    }
+
+    document.addEventListener("submit", function (event) {
+        var form = event.target;
+        if (!form || !form.getAttribute || form.getAttribute("data-xtai-stats-refresh") !== "1") {
+            return;
+        }
+        event.preventDefault();
+        attempts = 0;
+        load(true);
+    });
+
+    document.addEventListener("click", function (event) {
+        var target = event.target;
+        while (target && target !== document) {
+            if (target.getAttribute && target.getAttribute("data-xtai-stats-retry") === "1") {
+                attempts = 0;
+                load(false);
+                return;
+            }
+            target = target.parentNode;
+        }
+    });
+
+    if (root.getAttribute("data-autoload") === "1") {
+        load(false);
+    }
+})();
+</script>
+JS;
+
+    return $html . $script;
 }
 
 function xtreamai_credits_error_message(\Throwable $e)

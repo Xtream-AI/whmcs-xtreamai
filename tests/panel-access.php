@@ -232,7 +232,7 @@ namespace {
     );
     same('set sends the given idempotency key', 'key-demo-1', requestHeader($request, 'Idempotency-Key'));
     same('set sends JSON', 'application/json', requestHeader($request, 'Content-Type'));
-    ok('the user agent carries the new version', strpos((string) requestHeader($request, 'User-Agent'), 'whmcs-xtreamai/1.15.0') === 0);
+    ok('the user agent carries the new version', strpos((string) requestHeader($request, 'User-Agent'), 'whmcs-xtreamai/1.16.0') === 0);
 
     FakeCurl::reset(array(array(200, snapshot(null))));
     same('set never expires returns null', null, PanelApi::setResellerBillingExpiry(1, '55501', null, 'WHMCS payment service #135'));

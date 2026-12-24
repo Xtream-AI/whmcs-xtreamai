@@ -229,7 +229,7 @@ When the customer opens their WHMCS client area and opens their service, they se
 - **Credits** — their credits (only for Sub-Reseller accounts).
 - **Connection URL** — their M3U link, if you set it on the panel.
 - **EPG URL** — their EPG (XMLTV) link, if you set it on the panel.
-- **Active Connections** — their active connections right now (what they are watching, from which IP, and for how long). The counter next to the title shows how many connections are open and, from module 1.14.0, how many the line allows, such as `1 / 2`. The maximum comes from the panel and is refreshed whenever the module reads or writes the line; until it is known, only the open count is shown.
+- **Active Connections** — their active connections right now (what they are watching, from which IP, and for how long). The counter next to the title shows how many connections are open and, from module 1.14.0, how many the line allows, such as `1 / 2`. The maximum comes from the panel and is refreshed whenever the module reads or writes the line; until it is known, only the open count is shown. From module 1.16.0, if the panel cannot tell how many connections are open, the customer reads that the information is not available right now instead of a false zero.
 
 If the line isn't ready yet, they will see a notice telling them to wait for provisioning to finish.
 
@@ -273,7 +273,7 @@ When you open a service in the admin area, the module adds a block with the real
 | **Panel** | Which panel entry this service uses. |
 | **Panel line ID** and **Panel username** | The line's id and username on the panel. |
 | **Line status** | `Active`, `Expired` (the line is past its panel expiry), `Disabled` (the line is switched off) or `Blocked by panel` (the panel administration blocked it). A block wins over the switch. |
-| **Active connections** | How many connections are open right now. |
+| **Active connections** | How many connections are open right now. `-` means the panel could not tell; it does not mean zero. |
 | **Panel expiry** | When the line expires on the panel. |
 | **WHMCS next due date** | When WHMCS thinks the next payment is due. It is a separate thing: editing it in WHMCS does not touch the panel. |
 | **Panel checked** | When the panel was last read and whether it was read just now (`live`) or taken from the copy saved in the last 90 seconds (`cached`). If the panel cannot be reached, the field tells you why and shows the time of the last data that could be read. The page keeps working. |
@@ -514,7 +514,9 @@ From module 1.9.1 the cart also validates the `Reseller username` field, when th
 
 Inside **Addons → Xtream AI Panel** you have these tabs:
 
-**Dashboard** — the summary. It shows cards with: **Credits**, **Panels** (how many panels there are and how many are healthy), **Sub-Resellers**, and **Lines**. At the top it also shows the update card when a newer version of the module exists (section 4). Below that, the status of each panel and some quick links.
+**Dashboard** — the summary. It shows cards with: **Credits**, **Panels** (how many panels there are and how many are healthy), **Active lines**, and **Active sub-resellers** (sold through WHMCS, from all panels). At the top it also shows the update card when a newer version of the module exists (section 4). Below that, the status of each panel and some quick links, including one to **Statistics**.
+
+**Statistics** — the numbers for the Xtream AI services sold through WHMCS (module 1.16.0 and later). It shows cards for **Active services**, **Suspended**, **Overdue**, **Due today**, **Due in 7 days** and **Due in 30 days**, the counts by status and by account type, and three small charts for the last 12 months: **New services**, **Renewals** and **Ended services**. The current month is marked "so far"; a failed block reads **Not available right now** instead of a false zero, and **View as table** shows the twelve months with the three series. Below are the top 15 **Products** (with **Other products** for the rest), **Income** per currency (only if your admin role has the **View Income Totals** permission; otherwise it reads **Your admin role cannot view income.** and no amounts are shown) and **Needs attention** lists for active services without a linked panel account or with an expired panel date (the last known date from the panel). The **Refresh** button recalculates; the result is cached for 10 minutes, only for the same day. Past months are updated once a day. With no Xtream AI services yet, the tab shows a simple message.
 
 **Panels** — the list of your panels with their status, SSL, last check, and actions (Test, Edit, Activate/Deactivate, Delete). The **Add Panel** / **Edit Panel** form is also here.
 
